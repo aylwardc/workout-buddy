@@ -1,0 +1,266 @@
+#!/usr/bin/python3 -I
+
+
+import grp
+import os
+import pwd
+import re
+import stat
+import subprocess
+import sys
+import time
+
+BASE = '/srv/workout-buddy'
+T = os.path.join(BASE, 't')
+REMOVED = os.path.join(BASE, 'removed')
+SERVICE = os.path.join(BASE, 'service')     # the service's own files (TESTERS_DIR): wbsvc, 700
+SERVICE_USER = 'wbsvc'           # the testers' service runs as this user (esp32-testers-signin)
+SERVICE_GROUP = 'wbsvc'          # ... and reaches the testers' folders through this group
+TESTERS_GROUP = 'wbtesters'
+SUBDIRS = ('lift', 'state', 'replays', 'profiles', 'cache', 'cache/learn', 'coach', 'door', 'tmp')
+NOLOGIN = '/usr/sbin/nologin'
+ID = re.compile(r'[a-z]{6}')
+SUDOERS = '/etc/sudoers.d/workout-buddy'
+
+
+def die(why, code=2):
+    sys.stderr.write('tester-admin: %s\n' % why)
+    sys.exit(code)
+
+
+def sh(*argv):
+    r = subprocess.run(list(argv), capture_output=True, text=True, timeout=120, env={'PATH': '/usr/sbin:/usr/bin:/sbin:/bin'})
+    if r.returncode != 0:
+        die('%s failed: %s' % (argv[0], (r.stderr or r.stdout).strip()[-200:]))
+    return r.stdout
+
+
+def user(name):
+    try:
+        return pwd.getpwnam(name)
+    except KeyError:
+        return None
+
+
+def group(name):
+    try:
+        return grp.getgrnam(name)
+    except KeyError:
+        return None
+
+
+def own(path, uid, gid, mode):
+    """Owner and mode of a folder or file that must not be a link (never followed)."""
+    st = os.lstat(path)
+    if stat.S_ISLNK(st.st_mode):
+        die('%s is a link: not touched' % path)
+    os.chown(path, uid, gid, follow_symlinks=False)
+    os.chmod(path, mode)
+
+
+def add(tid, fresh=False):
+    if not os.path.isdir(T) or os.path.islink(T):
+        die('%s is missing: follow deploy/README.md first' % T)
+    name = 'wb-' + tid
+    d = os.path.join(T, tid)
+    if fresh and (user(name) or group(name) or os.path.lexists(d)):
+        die('worker ID already exists: not touched')
+    if not group(TESTERS_GROUP):
+        sh('/usr/sbin/groupadd', '--system', TESTERS_GROUP)
+        print('group %s made' % TESTERS_GROUP)
+    u = user(name)
+    if fresh and u:
+        die('user already exists: not touched')
+    if not u:
+        sh('/usr/sbin/useradd', '--system', '--no-create-home', '--home-dir', d, '--shell', NOLOGIN, '--user-group',
+           '--groups', TESTERS_GROUP, name)
+        u = user(name)
+        print('user %s made (uid %d)' % (name, u.pw_uid))
+    else:
+        if u.pw_dir != d or u.pw_shell != NOLOGIN:
+            die('user %s exists with another home or shell: not touched' % name)
+        if name not in group(TESTERS_GROUP).gr_mem:
+            sh('/usr/sbin/usermod', '--append', '--groups', TESTERS_GROUP, name)
+    if not group(SERVICE_GROUP):
+        die('no group %s: follow deploy/README.md first' % SERVICE_GROUP)
+    if name in group(SERVICE_GROUP).gr_mem:
+        die('user %s is in group %s: it must not be (not touched)' % (name, SERVICE_GROUP))
+    sgid = group(SERVICE_GROUP).gr_gid
+    if fresh or not os.path.lexists(d):
+        os.mkdir(d, 0o700)
+        print('folder %s made' % d)
+    own(d, u.pw_uid, sgid, 0o2770)
+    for sub in SUBDIRS:
+        p = os.path.join(d, sub)
+        if not os.path.lexists(p):
+            os.mkdir(p, 0o700)
+        own(p, u.pw_uid, sgid, 0o700 if sub == 'replays' else 0o2770)
+    lab = os.path.join(d, 'labels.json')
+    if not os.path.lexists(lab):
+        fd = os.open(lab, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+        with os.fdopen(fd, 'w') as f:
+            f.write('{}\n')
+    own(lab, u.pw_uid, sgid, 0o660)
+    cfg = os.path.join(d, 'config')
+    if not os.path.lexists(cfg):
+        fd = os.open(cfg, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+        with os.fdopen(fd, 'w') as f:
+            f.write('# a tester of the testers\' service (tester-admin add): sheet.py\'s SHEET_CONFIG for this tester\'s '
+                    'jobs: no sheet address, no secret\nMADE=%s\n' % time.strftime('%Y-%m-%d %H:%M'))
+    own(cfg, u.pw_uid, sgid, 0o660)
+    print('%s ready: owner %s, group %s, mode 2770' % (d, name, SERVICE_GROUP))
+
+
+def remove(tid):
+    name = 'wb-' + tid
+    d = os.path.join(T, tid)
+    if os.path.lexists(d):
+        if os.path.islink(d):
+            die('%s is a link: not touched' % d)
+        os.makedirs(REMOVED, mode=0o700, exist_ok=True)
+        own(REMOVED, 0, 0, 0o700)
+        dest = os.path.join(REMOVED, '%s-%s' % (tid, time.strftime('%Y%m%d-%H%M%S')))
+        os.rename(d, dest)
+        own(dest, 0, 0, 0o700)
+        print('folder moved to %s (root only; nothing deleted)' % dest)
+    else:
+        print('no folder %s' % d)
+    if user(name):
+        subprocess.run(['/usr/bin/pkill', '-KILL', '-u', name], capture_output=True, timeout=30)
+        time.sleep(0.5)
+        sh('/usr/sbin/userdel', name)
+        print('user %s deleted (its files were moved, not deleted)' % name)
+    else:
+        print('no user %s' % name)
+
+
+def check():
+    bad = []
+
+    def want(path, uid, gid, mode, kind='dir'):
+        try:
+            st = os.lstat(path)
+        except OSError:
+            bad.append('%s is missing' % path)
+            return
+        isk = stat.S_ISDIR(st.st_mode) if kind == 'dir' else stat.S_ISREG(st.st_mode)
+        if not isk:
+            bad.append('%s is not a %s' % (path, 'folder' if kind == 'dir' else 'plain file'))
+            return
+        if st.st_uid != uid or (gid is not None and st.st_gid != gid) or stat.S_IMODE(st.st_mode) != mode:
+            bad.append('%s: owner %d:%d mode %o, wanted %d:%s mode %o' % (
+                path, st.st_uid, st.st_gid, stat.S_IMODE(st.st_mode), uid, '*' if gid is None else gid, mode))
+    want(BASE, 0, 0, 0o755)
+    want(T, 0, 0, 0o711)
+    want(os.path.join(BASE, 'bin'), 0, 0, 0o755)
+    for prog in ('tester-run', 'tester-admin', 'wb'):
+        want(os.path.join(BASE, 'bin', prog), 0, 0, 0o755, 'file')
+    want(SUDOERS, 0, 0, 0o440, 'file')
+    cur = os.path.join(BASE, 'code', 'current')
+    if not os.path.islink(cur) or not os.path.isdir(cur):
+        bad.append('%s is not a link to a copy of the code (select a code release with deploy/state.sh)' % cur)
+    else:
+        want(os.path.realpath(cur), 0, 0, 0o755)
+    want(os.path.join(BASE, 'venv'), 0, 0, 0o755)
+    if not os.access(os.path.join(BASE, 'venv', 'bin', 'python'), os.X_OK):
+        bad.append('the venv has no python')
+    if os.path.lexists(REMOVED):
+        want(REMOVED, 0, 0, 0o700)
+    tg = group(TESTERS_GROUP)
+    if not tg:
+        bad.append('no group %s' % TESTERS_GROUP)
+    sg = group(SERVICE_GROUP)
+    su = user(SERVICE_USER)
+    if not su or not sg:
+        bad.append('no user or group %s (follow deploy/README.md)' % SERVICE_USER)
+    else:
+        if su.pw_shell != NOLOGIN or su.pw_dir != SERVICE or su.pw_uid >= 1000 or su.pw_uid == 0:
+            bad.append('user %s: shell %s, home %s, uid %d (wanted %s, %s, a system uid)' % (
+                SERVICE_USER, su.pw_shell, su.pw_dir, su.pw_uid, NOLOGIN, SERVICE))
+        if su.pw_gid != sg.gr_gid:
+            bad.append('user %s: its group is not %s' % (SERVICE_USER, SERVICE_GROUP))
+        extra = sorted(g.gr_name for g in grp.getgrall() if SERVICE_USER in g.gr_mem)
+        if extra:
+            bad.append('user %s is also in %s (it must be in its own group only)' % (SERVICE_USER, ', '.join(extra)))
+        if sg.gr_mem:
+            bad.append('group %s has members %s (it must have none)' % (SERVICE_GROUP, ', '.join(sg.gr_mem)))
+        want(SERVICE, su.pw_uid, sg.gr_gid, 0o700)
+        try:
+            with open('/etc/shadow') as f:
+                pw = next((ln.split(':')[1] for ln in f if ln.split(':')[0] == SERVICE_USER), '')
+            if pw and pw[0] not in '!*':
+                bad.append('user %s has a password' % SERVICE_USER)
+        except OSError:
+            pass
+    try:
+        rules = open(SUDOERS).read()
+        lines = [ln.strip() for ln in rules.splitlines() if ln.strip() and not ln.strip().startswith('#')]
+        if lines != ['%s ALL=(%%%s) NOPASSWD: %s ""' % (SERVICE_USER, TESTERS_GROUP, os.path.join(BASE, 'bin', 'tester-run'))]:
+            bad.append('%s holds other rules than the one for %s (testers/b3/sudoers)' % (SUDOERS, SERVICE_USER))
+    except OSError:
+        pass
+    folders = set()
+    try:
+        names = sorted(os.listdir(T))
+    except OSError:
+        names = []
+    for n in names:
+        p = os.path.join(T, n)
+        if not ID.fullmatch(n):
+            bad.append('%s: not a tester id' % p)
+            continue
+        folders.add(n)
+        u = user('wb-' + n)
+        if not u:
+            bad.append('%s: a folder with no user wb-%s' % (p, n))
+            continue
+        want(p, u.pw_uid, sg.gr_gid if sg else None, 0o2770)
+        for sub in SUBDIRS:
+            want(os.path.join(p, sub), u.pw_uid, sg.gr_gid if sg else None, 0o700 if sub == 'replays' else 0o2770)
+    for u in pwd.getpwall():
+        if not u.pw_name.startswith('wb-'):
+            continue
+        tid = u.pw_name[3:]
+        if not ID.fullmatch(tid):
+            bad.append('user %s: not a tester id' % u.pw_name)
+            continue
+        if tid not in folders:
+            bad.append('user %s: no folder %s' % (u.pw_name, os.path.join(T, tid)))
+        if u.pw_shell != NOLOGIN:
+            bad.append('user %s: shell %s, wanted %s' % (u.pw_name, u.pw_shell, NOLOGIN))
+        if u.pw_dir != os.path.join(T, tid):
+            bad.append('user %s: home %s' % (u.pw_name, u.pw_dir))
+        if u.pw_uid >= 1000 or u.pw_uid == 0:
+            bad.append('user %s: uid %d is not a system user\'s' % (u.pw_name, u.pw_uid))
+        if tg and u.pw_name not in tg.gr_mem:
+            bad.append('user %s: not in %s' % (u.pw_name, TESTERS_GROUP))
+        if sg and u.pw_name in sg.gr_mem:
+            bad.append('user %s: in group %s (it must not be)' % (u.pw_name, SERVICE_GROUP))
+    for line in bad:
+        print('WRONG  ' + line)
+    print('%d tester folder%s, %s' % (len(folders), '' if len(folders) == 1 else 's',
+                                      'all well' if not bad else '%d thing%s wrong' % (len(bad), '' if len(bad) == 1 else 's')))
+    return 1 if bad else 0
+
+
+def main(argv):
+    if argv == ['check']:
+        cmd, tid = 'check', None
+    elif len(argv) == 2 and argv[0] in ('add', 'fresh', 'remove') and ID.fullmatch(argv[1]):
+        cmd, tid = argv
+    else:
+        die('use: fresh ID | add ID | remove ID | check (ID: six lowercase letters)')
+    if os.geteuid() != 0:
+        die('run as root (sudo -n /srv/workout-buddy/bin/tester-admin ...)')
+    os.umask(0o077)
+    if cmd in ('add', 'fresh'):
+        add(tid, fresh=cmd == 'fresh')
+    elif cmd == 'remove':
+        remove(tid)
+    else:
+        return check()
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main(sys.argv[1:]))

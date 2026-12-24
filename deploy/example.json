@@ -1,0 +1,8 @@
+{
+  "base": "/srv/buddy-demo",
+  "origin": "https://buddy.example.org",
+  "port": 18109,
+  "about": "Invitation-only Workout Buddy rehearsal. Contact operator@example.org for help or removal.",
+  "privacy": "Example only. This service uses a sign-in cookie. The operator keeps Google account identifiers, email, access grants, device keys, app connections, recordings, settings, workout data, replay pages, logs and backups. The log sheet lives in your Drive. Connected coaches can read and change your log. Ask the operator about retention and deletion before joining.",
+  "terms": "Example only. This is a private test for invited accounts. Data may be lost. Keep a separate copy of your log."
+}

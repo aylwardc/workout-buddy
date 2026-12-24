@@ -1,0 +1,2 @@
+# Only the measurement and replay subprocesses need a third-party package.
+numpy==2.5.5

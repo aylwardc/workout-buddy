@@ -1,0 +1,7 @@
+{
+  "name": "workout-buddy-first-install",
+  "private": true,
+  "dependencies": {
+    "esptool-js": "0.7.1"
+  }
+}

@@ -1,0 +1,99 @@
+#!/bin/bash
+# Operator commands for this instance.
+#   wb tester.py list | env ID
+#   wb connector.py call-as ACCOUNT-PART TOOL [JSON] | connections | ...
+#   wb signin_page.py invite   legacy link, needs manual activation with wb new
+#   wb signin_page.py list | check | connections | end-connections | sticks | forget-stick ID|all | forget PART
+#   wb release FILE [--debug-ok]   (stage C) a built testers' program (stick/build/stick-tester-*.bin) becomes the
+#                           release offered to paired sticks; prints its version and SHA-256 (releases.py add)
+#   wb releases             the releases kept and which is offered
+#   wb release-off          nothing offered any more (the files stay)
+#   wb invite              prepare a fresh worker and print its one-use link (pages must be on)
+#   wb invites             list reservations without links or identities
+#   wb cancel-invite ID    invalidate a reservation, retire only its unused worker
+#   wb new ACCOUNT-PART     a new tester: the service's record (tester.py new), then the user and folder (sudo
+#                           tester-admin add ID, root); if that fails, the record is moved aside again
+#   wb remove ID            the user and folder moved aside (sudo tester-admin remove ID), then the record
+#   wb pages on|off|status  (2026-12-13) a tester's own Today page and replay pages answer, or not (the file pages-on
+#                           in the service's folder; read at each request, no restart)
+#
+# A tester job started this way (call-as) waits for one of the service's 3 turns like any other (runner.py's lock
+# files in the service's folder). Prints what the command prints; never prints a secret itself.
+set -euo pipefail
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+base=/srv/workout-buddy
+svc=$base/service
+code=$base/code/current/stick-server/testers
+
+as_svc() {   # SCRIPT ARGS...: the script as wbsvc, an empty environment but for these settings, from /
+    local script=$1; shift
+    cd /
+    sudo -n -u wbsvc -- /usr/bin/env -i PATH=/usr/bin:/bin LANG=C.UTF-8 HOME="$svc" TESTERS_DIR="$svc" \
+        SHEET_NO_SYNC=1 PYTHONDONTWRITEBYTECODE=1 /usr/bin/python3 "$code/$script" "$@"
+}
+
+[ $# -ge 1 ] || { sed -n '2,/^set -/p' "$0"; exit 2; }
+cmd=$1; shift
+# Serialize the operator's multi-step commands, including the gaps between sudo calls.
+case "$cmd" in
+    invite|cancel-invite|new|remove) exec 9<"$base"; flock -x 9 ;;
+esac
+case "$cmd" in
+    tester.py|connector.py|signin_page.py)
+        case "$cmd $*" in
+            "tester.py new"*|"tester.py remove"*) echo "use: wb new ACCOUNT-PART | wb remove ID (both steps, in order)"; exit 2 ;;
+        esac
+        as_svc "$cmd" "$@" ;;
+    invite)
+        [ $# = 0 ] || { echo "use: wb invite"; exit 2; }
+        tid=$(as_svc invitations.py reserve)
+        [[ $tid =~ ^[a-z]{6}$ ]] || exit 1
+        echo "Preparing $tid"
+        sudo -n "$base/bin/tester-admin" fresh "$tid"
+        as_svc invitations.py publish "$tid" ;;
+    invites)
+        [ $# = 0 ] || { echo "use: wb invites"; exit 2; }
+        as_svc invitations.py list ;;
+    cancel-invite)
+        [ $# = 1 ] && [[ $1 =~ ^[a-z]{6}$ ]] || { echo "use: wb cancel-invite ID"; exit 2; }
+        as_svc invitations.py cancel "$1"
+        sudo -n "$base/bin/tester-admin" remove "$1"
+        as_svc invitations.py retired "$1" ;;
+    new)
+        [ $# = 1 ] || { echo "use: wb new ACCOUNT-PART"; exit 2; }
+        out=$(as_svc tester.py new "$1") || { echo "$out"; exit 1; }
+        echo "$out" | grep -v '^next, as a person with sudo' || true
+        tid=$(echo "$out" | sed -n 's/.*\(id\|already:\) \([a-z]\{6\}\)$/\2/p' | head -n 1)
+        [ -n "$tid" ] || { echo "no id in tester.py's answer: nothing more done"; exit 1; }
+        # An existing mapping (including an invitation activated concurrently) is never rolled back.
+        [[ $out != *"already: "* ]] || exit 0
+        if ! sudo -n "$base/bin/tester-admin" add "$tid"; then
+            echo "tester-admin add $tid failed: the record is moved aside again"
+            as_svc tester.py remove "$tid" || true
+            exit 1
+        fi ;;
+    release)
+        [ $# -ge 1 ] && [ $# -le 2 ] && { [ $# = 1 ] || [ "$2" = --debug-ok ]; } || { echo "use: wb release FILE [--debug-ok]"; exit 2; }
+        [ -f "$1" ] && [ -r "$1" ] || { echo "no file to read: $1"; exit 2; }
+        if [ $# = 2 ]; then as_svc releases.py add - --debug-ok < "$1"; else as_svc releases.py add - < "$1"; fi ;;
+    releases)
+        [ $# = 0 ] || { echo "use: wb releases"; exit 2; }
+        as_svc releases.py list ;;
+    release-off)
+        [ $# = 0 ] || { echo "use: wb release-off"; exit 2; }
+        as_svc releases.py off ;;
+    pages)
+        [ $# = 1 ] && [[ $1 =~ ^(on|off|status)$ ]] || { echo "use: wb pages on|off|status"; exit 2; }
+        case "$1" in
+            on) sudo -n -u wbsvc -- /usr/bin/touch "$svc/pages-on"; echo "pages on: /today and /replay/ answer signed-in testers" ;;
+            off) sudo -n -u wbsvc -- /bin/rm -f "$svc/pages-on"; echo "pages off: those addresses are 404 again" ;;
+            status) if sudo -n -u wbsvc -- /usr/bin/test -e "$svc/pages-on"; then echo on; else echo off; fi ;;
+        esac ;;
+    remove)
+        [ $# = 1 ] && [[ $1 =~ ^[a-z]{6}$ ]] || { echo "use: wb remove ID"; exit 2; }
+        as_svc invitations.py check-remove "$1"
+        sudo -n "$base/bin/tester-admin" remove "$1"
+        as_svc tester.py remove "$1" ;;
+    *)
+        echo "not a command of wb: $cmd (run wb alone for the list)"; exit 2 ;;
+esac

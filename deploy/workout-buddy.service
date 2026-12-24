@@ -1,0 +1,28 @@
+[Unit]
+Description=Workout Buddy
+After=network.target
+
+[Service]
+User=wbsvc
+Group=wbsvc
+WorkingDirectory=@BASE@/code/current/stick-server
+Environment=HOME=@BASE@/service
+Environment=TESTERS_DIR=@BASE@/service
+Environment=TESTERS_BASE=@BASE@
+Environment=TESTERS_PUBLIC=@ORIGIN@
+Environment=TESTERS_PORT=@PORT@
+Environment=SHEET_NO_SYNC=1
+Environment=PYTHONDONTWRITEBYTECODE=1
+# Resolve the release at startup. Stop before switching code/current under the workers.
+ExecStart=/usr/bin/python3 -u testers/signin_page.py serve
+Restart=on-failure
+UMask=0077
+ProtectHome=yes
+ProtectProc=invisible
+ProtectSystem=full
+PrivateTmp=true
+# The account runner uses sudo. NoNewPrivileges would prevent the change of user.
+MemoryMax=1G
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,194 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Letting an AI fitness coach “see” my performance and adjust in real time · Workout Buddy</title>
+<style>
+  * { box-sizing:border-box }
+  body { margin:0; background:#fcfbf8; color:#202323; font:1.18rem/1.5 Georgia,serif }
+  article { max-width:36rem; margin:auto; padding:clamp(1.2rem,5vw,3rem) clamp(1rem,4.5vw,1.6rem) 3rem }
+  header,figure,footer { font:.91rem/1.4 system-ui,sans-serif }
+  header,.line { display:flex; justify-content:space-between; align-items:center; gap:.45rem; flex-wrap:wrap }
+  header { border-top:2px solid; padding-top:.5rem }
+  time,footer,figcaption,.line { color:#505958 }
+  h1,h2 { letter-spacing:-.035em; line-height:1.06; text-wrap:balance }
+  h1 { margin:.5em 0 .4em; font-size:clamp(2.25rem,9.5vw,3.1rem) }
+  h2 { font-size:1.6rem; margin:1.3em 0 .5em }
+  p { margin:0 0 .9em }
+  figure { margin:1.35rem 0; font-variant-numeric:tabular-nums }
+  table { width:100%; border-collapse:collapse; font-size:clamp(.81rem,3.55vw,1rem) }
+  caption { text-align:left; font-weight:600; margin-bottom:.5rem }
+  td,th { padding:.48em .15em; text-align:center; border-bottom:1px solid #d7d9d5 }
+  th { font-weight:500 }
+  thead { font-size:.9em; color:#475352 }
+  td:last-child { font-weight:650 }
+  tbody tr.active { background:#e2eeeb; color:#114d4b }
+  button { background:none; border:0; font:inherit; color:#115755; font-weight:650; padding:0 .4rem; min-height:44px; cursor:pointer; touch-action:manipulation }
+  button:focus-visible,input:focus-visible { outline:2px solid #985020; outline-offset:2px }
+  tbody th { padding:0 }
+  tbody button { width:100%; min-width:44px }
+  tbody tr:has(button) { cursor:pointer }
+  .line { margin-top:.4rem; font-size:.84rem }
+  svg { display:block; width:100%; margin:.25rem 0 }
+  input { display:block; width:100%; margin:0; height:2rem; accent-color:#165855; cursor:pointer }
+  figcaption { font-size:.85rem; margin-top:.45rem }
+  fieldset { border:0; display:flex; justify-content:center; gap:1rem; padding:0; margin:0 0 .45rem }
+  fieldset button[aria-pressed=true] { box-shadow:inset 0 -2px; color:#182b2b }
+  .screens { display:flex; justify-content:center; gap:6%; margin-top:.8rem }
+  .screens div { text-align:center; width:min(46%,151px); font-weight:600 }
+  img { display:block; width:100%; height:auto; border:6px solid #242728; border-radius:12px; margin-top:.45rem }
+  footer { border-top:1px solid #c5c8c5; padding-top:.8rem; margin-top:1.4rem }
+  [hidden] { display:none }
+  header a { color:#115755; text-underline-offset:.18em; font-weight:600 }
+  @media (max-width:385px) {
+    header time { order:1; width:100% }
+  }
+  .photo img { display:block; width:100%; height:auto; border:none; margin:0; border-radius:.6rem }
+  .photo a { display:block; cursor:zoom-in }
+  .photo.today, .photo.replay { max-width:22rem; margin-inline:auto }
+  .topics { margin:0 0 1.7rem; padding-left:1.4em; font:1.02rem/1.4 system-ui,sans-serif }
+  .topics li { padding:.25em 0 .25em .1em }
+  .topics li::marker { color:#53635f; font-variant-numeric:tabular-nums }
+  .topics a { display:block; color:#115755; text-underline-offset:.18em; text-decoration-thickness:1px; overflow-wrap:anywhere }
+  h2[id] { scroll-margin-top:1.2rem }
+  #appendix { border-top:1px solid #c5c8c5; margin-top:1.5rem }
+  #appendix summary { padding:1rem 0; color:#115755; cursor:pointer; font:650 1.1rem/1.4 system-ui,sans-serif }
+  #appendix h2 { font-size:1.3rem; line-height:1.2; letter-spacing:-.02em }
+  #appendix summary + h2 { margin-top:.25rem }
+  #appendix + footer { margin-top:0 }
+  .clip-controls { display:flex; justify-content:space-between; position:sticky; top:0; background:#fcfbf8 }
+  .clip-controls a { display:flex; align-items:center; min-height:44px; color:#115755; cursor:pointer; font-weight:600; text-underline-offset:3px }
+  .clip-controls .play-set { padding:0 }
+  .photo.replay img { cursor:pointer }
+  .gallery { max-width:22rem; margin-inline:auto }
+  .gallery fieldset { justify-content:space-between; gap:.15rem; min-width:0 }
+  .gallery button { padding-inline:.3rem }
+  .gallery .motion { width:44px; font-size:1rem }
+  .gallery h3 { display:flex; gap:.75rem; align-items:center; margin:1.25rem 0 .6rem; font:600 1.05rem/1.35 system-ui,sans-serif }
+  .gallery h3::after { content:""; height:1px; background:#d1d9d5; flex:1 }
+  .gallery .screens { margin:0; align-items:flex-end; flex-wrap:wrap; gap:.9rem 6% }
+  .gallery figcaption { margin-top:1rem }
+  .gallery fieldset { position:sticky; top:0; z-index:1; background:#fcfbf8 }
+  .gallery .screens small { display:block; color:#505958; font-size:.85rem; font-weight:400 }
+  .gallery .screens strong { font-weight:650 }
+  .gallery:has([data-phase=rest][aria-pressed=true]) small:has(+ [data-design=dragon-gate])::after { content:" · 10×" }
+</style>
+<article>
+  <header><strong>Workout Buddy</strong><time datetime="2026-12-23">December 23, 2026</time><a href="https://github.com/aylwardc/workout-buddy" rel="noreferrer">GitHub</a></header>
+  <h1>Letting an AI fitness coach “see” my performance and adjust in real time</h1>
+  <h2>tl;dr</h2>
+  <p>I used an M5Stack StickS3, an ESP-32 device, to track workout performance, record data, and feed that to an LLM for live coaching.</p>
+  <p>This project combines five things I've been thinking about.</p>
+  <nav aria-label="In this article"><ol class="topics"><li><a href="#topic-health">AI as a health and fitness coach</a></li><li><a href="#topic-motion">AI interpreting sensor data and bringing it into the physical world</a></li><li><a href="#topic-data">Being model-agnostic by owning your data and context layer</a></li><li><a href="#topic-learning">Training small neural nets with continuous improvement loops</a></li><li><a href="#topic-screens">LLMs creating a UI on the fly</a></li></ol></nav>
+  <h2 id="topic-health">AI as a health and fitness coach</h2>
+  <p>AIs have accumulated all the fitness knowledge on the Internet but still suck as coaches. They can build a program based on your goals, but giving them your workout data (completed reps, range of motion, fatigue, etc.) is tedious. Attaching an M5Stack StickS3 to the barbell or machine fixes many of these issues.</p>
+  <p>Additionally, once you have this workout data, it can be combined with other data connections such as heart rate, cardio workouts, VO₂ max, sleep quality, etc. Those metrics are out of scope for this project but are easy to connect so that a single AI coach has the ability to interpret across data sets.</p>
+  <h2 id="topic-motion">AI interpreting sensor data and bringing it into the physical world</h2>
+  <p>The stick’s sensors record motion, and this project calculates statistics such as bar speed, bar path, range of motion, grinding reps, and more. As soon as the set syncs, your AI coach can see your performance and adjust reps, weights, and exercises mid-workout. It can also give reminders and cues.</p>
+  <p>Beware! The stick measures the bar itself, not your form. You could be moving the bar well but with terrible form and still fool the coach.</p>
+  <p>Here is an example of seven reps on an incline bench press:</p>
+  <figure class="photo replay"><div class="clip-controls"><button class="play-set" type="button" hidden>▶ Play all 7 reps</button><a class="gif" href="incline-path.gif" download>Save GIF</a></div><picture><source media="(prefers-reduced-motion: no-preference)" srcset="incline-path.gif"><img src="incline-path.png" width="468" height="4584" alt="Incline bench press replay with seven lifts, side and front views of the bar path, speed and per-rep timing."></picture><figcaption>Seven reps of incline bench press. The blue marks above the graph show where the neural net detected each lift.</figcaption></figure>
+  <p>So, how do I actually attach the stick to the barbell or machine? First, just find something around the house. I used shock cord, but a rubber band would work too.</p>
+  <figure class="photo cord"><a href="shock-cord.jpg" target="_blank" rel="noopener"><img src="shock-cord.jpg" width="1440" height="1080" alt="Two loops of black shock cord hold the stick beside the weight plate."></a><figcaption>Janky proof of concept</figcaption></figure>
+  <p>Once I knew that worked, I stepped it up to a 3D print.</p>
+  <figure class="photo mount"><a href="printed-mount.jpg" target="_blank" rel="noopener"><img src="printed-mount.jpg" width="1440" height="1080" alt="The StickS3 in a gray printed clip on the bar."></a><figcaption>Pretty sweet 3D print version</figcaption></figure>
+  <figure class="photo mounts"><a href="mount-styles.png" target="_blank" rel="noopener"><img src="mount-styles.png" width="1440" height="1296" alt="Four StickS3 mount designs. Spring clip and continuous clamp above, strap saddle and flat magnet mount below."></a><figcaption></figcaption></figure>
+  <p>It also works by using the stick’s internal magnets to attach to a machine’s weight stack.</p>
+  <figure class="photo stack"><a href="weight-stack.jpg" target="_blank" rel="noopener"><img src="weight-stack.jpg" width="1440" height="1080" alt="The stick sits on the top plate of a weight stack."></a><figcaption></figcaption></figure>
+  <h2 id="topic-data">Being model-agnostic by owning your data and context layer</h2>
+  <p>Once your coach has created the workout plan and you’ve attached the stick, your set and rep summaries go to your own Google Sheet when you sync. The raw sensor recordings and replays stay on the server. The data is yours to move to any AI model you wish. Notes that are relevant for your fitness program, such as long-term and short-term goals, injuries, and preferences, are saved as data within the sheet, so no AI memories are lost between providers.</p>
+  <p>Each new coach (or multiple) can read the data through a custom MCP connection with OAuth or a Google Drive plugin. Switching models or providers is as easy as opening a new chat session.</p>
+  <h2 id="topic-learning">Training small neural nets with continuous improvement loops</h2>
+  <p>After a completed workout, the server kicks off a learning loop where sensor data is used to find rep counts and the raising and lowering portions of each rep. With each completed set, a neural net improves its ability to understand the movement. Each net is trained per person, per exercise, so it becomes better at learning exactly your movement patterns on the exercises you do.</p>
+  <p>Once the net can accurately predict the number of reps, it graduates to becoming the default rep counter and runs entirely offline on the stick itself. This means you no longer need to tell your coach exactly how many reps you did. If you weren’t able to complete all the planned reps, your coach can see that on its own.</p>
+  <p>Depending on your preferences, there are a few ways you can interact with Workout Buddy.</p>
+  <p>One is entirely within your preferred AI chat interface. The AI coach can make any changes you want to the plan or program.</p>
+  <p>Second, you can use the Today page, which shows you your workout at a glance and allows you to watch replays.</p>
+  <p>Third, you can use only the stick itself. By generating your workout plan in advance, all you need in the gym is the stick itself, and your workouts will be tracked on their own.</p>
+  <h2 id="topic-screens">LLMs creating a UI on the fly</h2>
+  <p>Lastly, as an experimental feature, I added the ability for the LLM to create the UI on the stick on the fly for each workout. The LLM is given control over button presses and the images on screen. Each workout can be a unique experience, whether you want to have a character on screen that gets jacked as you complete your workout, a Space Invaders–themed interface, or animated images of the exercise you’re doing to see good form.</p>
+  <p>Simply ask your model to create a UI for today’s workout. Here are some examples of the outputs from various models.</p>
+  <figure class="gallery"><fieldset hidden aria-label="Compare screen designs"><button data-phase="ready" aria-pressed="true">Before the set</button><button data-phase="rest" aria-pressed="false">During rest</button><button class="motion" aria-label="Stop animations">Ⅱ</button></fieldset><h3>Highlights</h3><div class="screens"><div><strong>Astra 6.3</strong><small>Switchback</small><picture data-design="cable-car" data-ready="A cable car sways above a 185 lb squat prescription." data-rest="A cable car in snowfall with a rest countdown."><source media="(prefers-reduced-motion: no-preference)" srcset="cable-car-ready.gif"><img src="cable-car-ready.png" width="135" height="240" alt="A cable car sways above a 185 lb squat prescription."></picture></div><div><strong>Astra 6.3</strong><small>Tideline</small><picture data-design="tideline" data-ready="A sailboat floats above a 95 lb barbell row prescription." data-rest="The sailboat advances across the lake after five rows."><source media="(prefers-reduced-motion: no-preference)" srcset="tideline-ready.gif"><img src="tideline-ready.png" width="135" height="240" alt="A sailboat floats above a 95 lb barbell row prescription."></picture></div><div><strong>Luna</strong><small>Rest Companion</small><picture data-design="companion" data-ready="A pixel companion with a full ring says Ready to lift!" data-rest="The companion charges up during the rest countdown."><source media="(prefers-reduced-motion: no-preference)" srcset="companion-ready.gif"><img src="companion-ready.png" width="135" height="240" alt="A pixel companion with a full ring says Ready to lift!"></picture></div><div><strong>Back squat</strong><picture data-design="back-squat" data-ready="A lifter squats in front of a red sun as the screen counts down to the set." data-rest="A rest timer counts down above the lifter and a progress bar."><source media="(prefers-reduced-motion: no-preference)" srcset="back-squat-ready.gif"><img src="back-squat-ready.png" width="135" height="240" alt="A lifter squats in front of a red sun as the screen counts down to the set."></picture></div><div><strong>Claude Sonnet 5.6</strong><small>Dragon Gate</small><picture data-design="dragon-gate" data-ready="A koi changes form after each set and becomes a dragon after set three." data-rest="At 10× speed, the koi draws a one-minute countdown around a rippling moon."><source media="(prefers-reduced-motion: no-preference)" srcset="dragon-gate-ready.gif"><img src="dragon-gate-ready.png" width="135" height="240" alt="A koi changes form after each set and becomes a dragon after set three."></picture></div></div><h3>Lowlights</h3><div class="screens"><div><strong>Gemini Neon</strong><small>Solaris Forge</small><picture data-design="solaris" data-ready="A pixel lifter holds a barbell against the sun." data-rest="A turquoise circle guides breathing between sets."><source media="(prefers-reduced-motion: no-preference)" srcset="solaris-ready.gif"><img src="solaris-ready.png" width="135" height="240" alt="A pixel lifter holds a barbell against the sun."></picture></div><div><strong>Gemini Neon</strong><small>Foundry</small><picture data-design="breathing" data-ready="The first set marker pulses below the squat prescription." data-rest="A breathing ring expands and contracts above rippling water."><source media="(prefers-reduced-motion: no-preference)" srcset="breathing-ready.gif"><img src="breathing-ready.png" width="135" height="240" alt="The first set marker pulses below the squat prescription."></picture></div><div><strong>Muse</strong><small>Dragon</small><picture data-design="dragon" data-ready="A dragon breathes fire when the next set is ready." data-rest="Smoke rises from the resting dragon."><source media="(prefers-reduced-motion: no-preference)" srcset="dragon-ready.gif"><img src="dragon-ready.png" width="135" height="240" alt="A dragon breathes fire when the next set is ready."></picture></div><div><strong>Gemini Neon</strong><small>Grit</small><picture data-design="grit" data-ready="A pixel weight plate raises its arms under the stars." data-rest="The weight plate rests beside a campfire."><source media="(prefers-reduced-motion: no-preference)" srcset="grit-ready.gif"><img src="grit-ready.png" width="135" height="240" alt="A pixel weight plate raises its arms under the stars."></picture></div></div><figcaption></figcaption></figure>
+  <p>These were fun to play with and kind of interesting to see the different model outputs (à la Simon Willison’s pelicans on a bicycle), but I ended up sticking with just the plain text-based UI for most of my workouts. For me, the boring UI allowed me to focus more on the workout.</p>
+  <p>Some ideas that I might build out in the future would be using the Bluetooth connection to connect to cardio machines such as a Concept2 rower or using the IR blaster to control gym TVs.</p>
+  <details id="appendix"><summary>Under the hood</summary>
+  <h2>How did I check the measurements?</h2>
+  <p>I filmed a few sets on my phone and built a tool to track the weight plate frame by frame. Then I compared the video with what the stick recorded.</p>
+  <figure class="photo plate-check"><a href="plate-check.jpg" target="_blank" rel="noopener"><img src="plate-check.jpg" width="870" height="579" alt="Video tracker outlining the plate in green beside a graph showing the initial pull from the floor and five Romanian deadlifts."></a><figcaption>The green circle follows the plate. The first peak is me picking the bar up off the floor. The next five are Romanian deadlifts.</figcaption></figure>
+  <p>How much slower was my last rep than my fastest one? The video said 8%. The stick said 7%. Since the plate moved closer to and farther from the camera, I could compare reps more reliably than I could measure absolute speed in meters per second.</p>
+  <h2>How does the stick figure out the bar path?</h2>
+  <p>Gravity tells the stick which way is up. To estimate how far the bar moves forward and back, the replay assumes it returns to the same spot at the end of each rep. That keeps small measurement errors from adding up. In the incline bench press above, you can see the curve of each press, but the replay might miss the bar gradually creeping toward the rack over seven reps.</p>
+  <h2>When do I trust the neural net to count reps?</h2>
+  <p>Say I planned eight reps but only did seven. If I correct the count, the model learns from seven. Otherwise, my training setup assumes I did eight.</p>
+  <p>I test each exercise on later workouts. Here’s one test I use before putting a model on my stick. It has to get at least 19 of the last 20 qualifying sets exactly right. If it misses one, it can only be off by one rep. Those sets have to span at least three days and include at least three different rep counts.</p>
+  <h2>What if I can’t get on the gym’s Wi-Fi?</h2>
+  <p>I can load the plan at home and record the whole workout offline. The stick saves each set until it can upload it. If I sync when I get home, that’s when my coach can review the workout.</p>
+  <p>If I want feedback between sets, I can open the Today page in the Bluefy browser on my iPhone and connect to the stick over Bluetooth. My phone uploads each set over cellular data. I keep Bluefy on screen and my phone awake so syncing doesn’t pause.</p>
+  </details>
+  <footer>The custom screens and on-device neural counting are experiments in my private build.</footer>
+</article>
+<script>
+// The browser selects the looping GIF or the still even without scripting.
+function setupReplay(figure) {
+  const source = figure.querySelector('picture source');
+  const image = figure.querySelector('img');
+  const control = figure.querySelector('.play-set');
+  const playLabel = control.textContent;
+  let timer;
+  function update() {
+    clearTimeout(timer);
+    const playing = matchMedia(source.media).matches;
+    control.textContent = playing ? '■ Stop replay' : playLabel;
+    // The older squat comparison plays once when requested.
+    if (playing && control.dataset.ms) timer = setTimeout(stop, Number(control.dataset.ms));
+  }
+  function stop() {
+    source.media = 'not all';
+    update();
+  }
+  function toggle() {
+    source.media = matchMedia(source.media).matches ? 'not all' : 'all';
+    update();
+  }
+  image.onload = update;
+  image.onerror = () => {
+    if (matchMedia(source.media).matches) stop();
+  };
+  image.onclick = control.onclick = toggle;
+  control.hidden = false;
+  update();
+}
+document.querySelectorAll('figure.photo.replay').forEach(setupReplay);
+
+function setupGallery(figure) {
+  const tabs = figure.querySelectorAll('[data-phase]');
+  const motion = figure.querySelector('.motion');
+  const pictures = figure.querySelectorAll('picture');
+  const playing = () => matchMedia(figure.querySelector('source').media).matches;
+  function label() {
+    motion.textContent = playing() ? 'Ⅱ' : '▶';
+    motion.title = playing() ? 'Stop animations' : 'Play animations';
+    motion.setAttribute('aria-label', motion.title);
+  }
+  motion.onclick = () => {
+    const media = playing() ? 'not all' : 'all';
+    for (const picture of pictures) picture.querySelector('source').media = media;
+    label();
+  };
+  for (const tab of tabs) tab.onclick = () => {
+    const phase = tab.dataset.phase;
+    for (const button of tabs) button.setAttribute('aria-pressed', String(button === tab));
+    for (const picture of pictures) {
+      const file = picture.dataset.design + '-' + phase;
+      const img = picture.querySelector('img');
+      img.alt = picture.dataset[phase];
+      picture.querySelector('source').srcset = file + '.gif';
+      img.src = file + '.png';
+    }
+  };
+  label();
+  figure.querySelector('fieldset').hidden = false;
+}
+document.querySelectorAll('figure.gallery').forEach(setupGallery);
+</script>
+</html>

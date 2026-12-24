@@ -1,0 +1,12 @@
+{
+  "date": "2026-12-23",
+  "rows": [
+    {
+      "exercise": "Bench press",
+      "weight_lb": 65,
+      "sets": 1,
+      "reps": 5,
+      "limit_pct": 20
+    }
+  ]
+}

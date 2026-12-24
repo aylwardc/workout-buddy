@@ -1,0 +1,354 @@
+#!/usr/bin/python3 -I
+
+
+import json
+import os
+import pwd
+import re
+import resource
+import signal
+import subprocess
+import sys
+import threading
+
+INSTALLED = '/srv/workout-buddy/bin/tester-run'
+BASE = '/srv/workout-buddy'
+IN_MAX = 6 * 1024 * 1024        # the JSON on stdin (a 3 MB recording as base64 is 4 MB)
+OUT_MAX = 16 * 1024 * 1024      # stdout or stderr passed back, each
+TIMEOUT_MAX = 900
+ID = re.compile(r'[a-z]{6}')
+ENV_EXTRA = {'COACH_PAIRED_STICKS': 16384, 'TZ': 64, 'REPLAY_BASE': 200}       # key -> the longest value
+BASE_FORM = re.compile(r'https?://[A-Za-z0-9.-]{1,180}(:[0-9]{1,5})?')     # REPLAY_BASE: an origin, nothing more
+ZONEINFO = '/usr/share/zoneinfo'
+ZONE_FORM = re.compile(r'[A-Za-z0-9_+-]{1,32}(/[A-Za-z0-9_+-]{1,32}){0,2}')
+REFUSED = 3
+
+
+# stored, ingested with its replay, read back, a plan, profiles): the largest address space of one process about
+# 275 MiB, the most resident at once about 175 MiB, at most 7 processes and threads together, about 5 s. The limits
+# leave a wide margin for long sets. NPROC counts every process and thread of the tester's user, all together.
+LIMITS = {
+    resource.RLIMIT_AS: 3 * 1024 ** 3,       # address space: 3 GiB
+    resource.RLIMIT_CPU: 600,                # CPU seconds, each process
+    resource.RLIMIT_NPROC: 128,              # processes and threads of this user, all together
+    resource.RLIMIT_NOFILE: 512,             # open files, each process
+    resource.RLIMIT_FSIZE: 256 * 1024 ** 2,  # the largest file it may write: 256 MiB
+}
+
+SHEET_JOBS = ('retry-uploads', 'ingest', 'stick-plan', 'stick-profiles', 'coach-call', 'coach-tools', 'stick-seen', 'page')
+
+
+def refuse(why):
+    sys.stderr.write('tester-run: refused: %s\n' % why)
+    sys.exit(REFUSED)
+
+
+def places():
+    """Where things are. The installed copy: fixed, nothing from its environment. Any other copy: a test's."""
+    me = os.path.realpath(os.path.abspath(__file__))
+    real_name = pwd.getpwuid(os.getuid()).pw_name
+    if me == INSTALLED:
+        return {'t': os.path.join(BASE, 't'), 'code': os.path.realpath(os.path.join(BASE, 'code', 'current')),
+                'py': '/usr/bin/python3', 'lift_py': os.path.join(BASE, 'venv', 'bin', 'python'), 'name': real_name,
+                'g_api': '', 'test': False}
+    e = os.environ
+    if not e.get('TESTER_RUN_T'):
+        refuse('not installed, and no test settings (TESTER_RUN_T)')
+    code = e.get('TESTER_RUN_CODE') or os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(me))))
+    return {'t': e['TESTER_RUN_T'], 'code': os.path.realpath(code), 'py': sys.executable,
+            'lift_py': e.get('TESTER_RUN_LIFT_PY') or os.path.join(code, 'lift', '.venv', 'bin', 'python'),
+            'name': e.get('TESTER_RUN_AS') or real_name, 'g_api': e.get('TESTER_RUN_G_API', ''), 'test': True}
+
+
+# ---------------------------------------------------------------------------------------------- the jobs
+NAME = re.compile(r'[0-9]{3,5}(-[0-9]{8}-[0-9]{4})?(-[b-h])?')     # liftfiles.name_for, and store's "-b" ... "-h"
+VIA = re.compile(r'[a-z]{1,12}')
+TOOL = re.compile(r'[a-z][a-z_]{0,39}')
+BY = re.compile(r'[^\x00-\x1f\x7f-\x9f]{1,60}')
+SEEN = ('lift', 'plan', 'profiles', 'context', 'note', 'event')
+
+
+def job_argv(job, args, p, d):
+    """The command for this job, or refused. Paths come only from here, never from the request."""
+    if not isinstance(args, list) or not all(isinstance(a, str) for a in args) or len(args) > 4:
+        refuse('args must be a short list of strings')
+    ss = os.path.join(p['code'], 'stick-server')
+    py = p['py']
+    sheet, coach = os.path.join(ss, 'sheet.py'), os.path.join(ss, 'coach.py')
+    if job == 'store':          # args: [N]; stdin: the recording as base64
+        if len(args) == 1 and re.fullmatch(r'[0-9]{1,5}', args[0]) and 0 < int(args[0]) < 100000:
+            return [py, os.path.join(ss, 'liftfiles.py'), 'store', args[0]]
+    elif job == 'retry-uploads':
+        if args in ([], ['--check']):
+            return [py, sheet, 'retry-uploads'] + args
+    elif job == 'ingest':       # args: [recording name] (the file is in the tester's own lift folder)
+        if len(args) == 1 and NAME.fullmatch(args[0]):
+            return [py, sheet, 'ingest', os.path.join(d, 'lift', args[0] + '.bin')]
+    elif job == 'stick-seen':   # args: [what, "--via", road]
+        if len(args) == 3 and args[0] in SEEN and args[1] == '--via' and VIA.fullmatch(args[2]):
+            return [py, sheet, 'stick-seen', args[0], '--via', args[2]]
+    elif job in ('stick-plan', 'stick-profiles'):
+        if len(args) >= 2 and args[0] == '--via' and VIA.fullmatch(args[1]):
+            if not args[2:] or (job == 'stick-plan' and args[2:] in (
+                    ['--fresh'], ['--rows=64'], ['--rows=64', '--fresh'], ['--resume=16'], ['--resume=16', '--fresh'])):
+                return [py, sheet, job] + args
+    elif job == 'page':
+        if not args:
+            return [py, os.path.join(ss, 'replay_server.py'), 'page']
+    elif job == 'coach-tools':  # no args
+        if not args:
+            return [py, coach, 'tools']
+    elif job == 'coach-call':   # args: [tool] or [tool, "--by", app name]; stdin: the tool's JSON arguments
+        if len(args) == 1 and TOOL.fullmatch(args[0]):
+            return [py, coach, 'call', args[0]]
+        if len(args) == 3 and TOOL.fullmatch(args[0]) and args[1] == '--by' and BY.fullmatch(args[2]):
+            return [py, coach, 'call', args[0], '--by', args[2]]
+    else:
+        refuse('no job of that name')
+    refuse('arguments not allowed for job %s' % job)
+
+
+JOBS = ('store', 'retry-uploads', 'ingest', 'stick-seen', 'stick-plan', 'stick-profiles', 'coach-tools', 'coach-call', 'page')
+TIMEOUTS = {'retry-uploads': 600, 'store': 60, 'ingest': 600, 'stick-seen': 60, 'stick-plan': 90, 'stick-profiles': 90, 'coach-tools': 60,
+            'coach-call': 60, 'page': 30}
+
+
+def job_env(d, p):
+    """The job's environment, from nothing: the same per-person settings testers/tester.py env_for gives (each inside
+    the tester's folder d), but no kept sign-in, no client file and no service folder (TESTERS_DIR)."""
+    return {
+        'PATH': '/usr/bin:/bin',
+        'LANG': 'C.UTF-8',
+        'HOME': d,
+        'TMPDIR': os.path.join(d, 'tmp'),
+        'PYTHONDONTWRITEBYTECODE': '1',          # the code is read-only: no attempt to write __pycache__
+        'OPENBLAS_NUM_THREADS': '1', 'OMP_NUM_THREADS': '1', 'MKL_NUM_THREADS': '1',   # few threads, small limits
+        'MPLCONFIGDIR': os.path.join(d, 'tmp', 'matplotlib'),
+        'LIFT_PY': p['lift_py'],
+        'LIFT_DIR': os.path.join(d, 'lift'),
+        'LIFT_RECORDINGS': os.path.join(d, 'lift'),
+        'SHEET_STATE': os.path.join(d, 'state'),
+        'SHEET_CONFIG': os.path.join(d, 'config'),
+        'TODAY_DIR': os.path.join(d, 'state', 'today'),
+        'LIFT_LABELS': os.path.join(d, 'labels.json'),
+        'LIFT_PROFILES': os.path.join(d, 'profiles'),
+        'LIFT_REPLAYS': os.path.join(d, 'replays'),
+        'LIFT_LEARN_CACHE': os.path.join(d, 'cache', 'learn'),
+        'NETLOOP_STATUS': os.path.join(d, 'netloop-status.json'),
+        'REPLAY_CONF': os.path.join(d, 'replay.conf'),
+        'REPLAY_BASE': '',
+        'SHEET_NO_LEARNER': '1',
+        'SHEET_NO_CAL': '1',
+        'SHEET_BG_ONE': '1',
+        'COACH_DIR': os.path.join(d, 'coach'),
+        'COACH_CONFIG': os.path.join(d, 'coach-config'),
+        'DOOR_DIR': os.path.join(d, 'door'),
+    }
+
+
+def zone_ok(tz):
+    """(Stage C) a tester's time zone, as tester.py zone_ok: a name of this computer's time zone database, its file
+    inside /usr/share/zoneinfo (never a path given, never a rule string)."""
+    if not ZONE_FORM.fullmatch(tz) or tz.split('/', 1)[0] in ('posix', 'right') or \
+            tz in ('localtime', 'posixrules', 'Factory'):
+        return False
+    f = os.path.realpath(os.path.join(ZONEINFO, tz))
+    if not f.startswith(ZONEINFO + os.sep) or not os.path.isfile(f):
+        return False
+    try:
+        with open(f, 'rb') as h:
+            return h.read(4) == b'TZif'
+    except OSError:
+        return False
+
+
+# ---------------------------------------------------------------------------------------------- the request
+KEYS = {'id', 'job', 'args', 'token', 'sheet', 'until', 'env', 'stdin', 'timeout'}
+
+
+def read_request():
+    raw = sys.stdin.buffer.read(IN_MAX + 1)
+    if len(raw) > IN_MAX:
+        refuse('the request is too big')
+    try:
+        q = json.loads(raw.decode('utf-8'))
+    except (ValueError, UnicodeDecodeError, RecursionError):
+        refuse('the request is not JSON')
+    if not isinstance(q, dict):
+        refuse('the request is not one JSON object')
+    extra = set(q) - KEYS
+    if extra:
+        refuse('keys not allowed: %s' % ', '.join(sorted(k[:20] for k in extra))[:120])
+    return q
+
+
+def check(q, p):
+    """(argv, env, folder, stdin bytes, timeout), or refused."""
+    if os.getuid() == 0 or os.geteuid() == 0:
+        refuse('never as root')
+    tid = q.get('id')
+    if not isinstance(tid, str) or not ID.fullmatch(tid):
+        refuse('a tester id is six lowercase letters')
+    if p['name'] != 'wb-' + tid:
+        refuse('this user is not wb-%s' % tid)
+    d = os.path.join(p['t'], tid)
+    try:
+        st = os.lstat(d)
+    except OSError:
+        refuse('no folder for tester %s' % tid)
+    import stat
+    if not stat.S_ISDIR(st.st_mode) or st.st_uid != os.getuid():
+        refuse('the folder of tester %s is not this user\'s' % tid)
+    job = q.get('job')
+    if not isinstance(job, str) or job not in JOBS:
+        refuse('no job of that name')
+    argv = job_argv(job, q.get('args', []), p, d)
+    env = job_env(d, p)
+    if p['g_api']:
+        env['SHEET_GOOGLE_API'] = p['g_api']
+    extra = q.get('env') or {}
+    if not isinstance(extra, dict):
+        refuse('env must be an object')
+    for k, v in extra.items():
+        if k not in ENV_EXTRA:
+            refuse('env key not allowed: %s' % str(k)[:40])
+        if not isinstance(v, str) or len(v) > ENV_EXTRA[k] or '\0' in v:
+            refuse('env %s: not a short text' % k)
+        if k == 'REPLAY_BASE' and not BASE_FORM.fullmatch(v):
+            refuse('env REPLAY_BASE: not an origin')
+        if k == 'TZ' and not zone_ok(v):
+            refuse('env TZ: not a time zone of this computer')
+        if k == 'COACH_PAIRED_STICKS':
+            try:
+                ok = isinstance(json.loads(v), list)
+            except ValueError:
+                ok = False
+            if not ok:
+                refuse('env COACH_PAIRED_STICKS must be a JSON list')
+        env[k] = v
+    tok, sheet, until = q.get('token'), q.get('sheet'), q.get('until')
+    if tok is not None or sheet is not None:
+        if not isinstance(tok, str) or not re.fullmatch(r'[A-Za-z0-9._~+/=-]{8,4096}', tok):
+            refuse('the token is not plain')
+        if not isinstance(sheet, str) or not re.fullmatch(r'[A-Za-z0-9_-]{1,200}', sheet):
+            refuse('the sheet id is not plain')
+        if job not in SHEET_JOBS:
+            refuse('job %s is given no token' % job)
+        env['SHEET_GOOGLE_ACCESS'] = tok
+        env['SHEET_GOOGLE_SHEET'] = sheet
+        if until is not None:
+            if not isinstance(until, (int, float)) or isinstance(until, bool):
+                refuse('until must be a number')
+            env['SHEET_GOOGLE_UNTIL'] = '%d' % until
+    elif until is not None:
+        refuse('until without a token')
+    data = q.get('stdin', '')
+    if not isinstance(data, str):
+        refuse('stdin must be text')
+    t = q.get('timeout', TIMEOUTS[job])
+    if not isinstance(t, int) or isinstance(t, bool) or not 1 <= t <= TIMEOUT_MAX:
+        refuse('timeout is 1 to %d seconds' % TIMEOUT_MAX)
+    return argv, env, d, data.encode('utf-8'), t
+
+
+# ---------------------------------------------------------------------------------------------- running it
+def others_threads():
+
+
+    if os.path.realpath(os.path.abspath(__file__)) == INSTALLED:
+        return 0
+    n = 0
+    for pid in os.listdir('/proc'):
+        if pid.isdigit():
+            try:
+                with open('/proc/%s/status' % pid) as f:
+                    st = dict(line.split(':', 1) for line in f if ':' in line)
+                if int(st['Uid'].split()[0]) == os.getuid():
+                    n += int(st['Threads'])
+            except (OSError, KeyError, ValueError, IndexError):
+                pass
+    return n
+
+
+def limits(spare=0):
+    os.umask(0o007)
+    for k, v in LIMITS.items():
+        if k == resource.RLIMIT_NPROC:
+            v += spare
+        soft, hard = resource.getrlimit(k)
+        v = v if hard == resource.RLIM_INFINITY else min(v, hard)
+        resource.setrlimit(k, (v, v))
+
+
+def run(argv, env, d, data, timeout):
+    os.makedirs(os.path.join(d, 'tmp'), mode=0o770, exist_ok=True)
+    spare = others_threads()        # counted before the fork: a test's copy only, 0 when installed
+    p = subprocess.Popen(argv, cwd=d, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                         start_new_session=True, preexec_fn=lambda: limits(spare), close_fds=True)
+    out, err, cut = bytearray(), bytearray(), []
+
+    def kill():
+        try:
+            os.killpg(p.pid, signal.SIGKILL)
+        except OSError:
+            pass
+
+    def drain(f, buf):
+        while True:
+            b = f.read(65536)
+            if not b:
+                return
+            if len(buf) + len(b) > OUT_MAX:
+                buf += b[:OUT_MAX - len(buf)]
+                cut.append(1)
+                kill()
+                return
+            buf += b
+
+    def feed():
+        try:
+            p.stdin.write(data)
+        except OSError:
+            pass
+        try:
+            p.stdin.close()
+        except OSError:
+            pass
+    th = [threading.Thread(target=drain, args=(p.stdout, out), daemon=True),
+          threading.Thread(target=drain, args=(p.stderr, err), daemon=True),
+          threading.Thread(target=feed, daemon=True)]
+    for t in th:
+        t.start()
+    timed_out = False
+    try:
+        p.wait(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        timed_out = True
+        kill()
+        p.wait()
+    for t in th[:2]:
+        t.join(timeout=5)
+    sys.stdout.buffer.write(bytes(out))
+    sys.stdout.flush()
+    sys.stderr.buffer.write(bytes(err))
+    if timed_out:
+        sys.stderr.write('tester-run: the job ran out of time (%d s) and was stopped\n' % timeout)
+        return 124
+    if cut:
+        sys.stderr.write('tester-run: the job wrote more than %d bytes and was stopped\n' % OUT_MAX)
+        return 125
+    rc = p.returncode
+    return rc if rc >= 0 else 128 - rc
+
+
+def main():
+    if len(sys.argv) > 1:
+        refuse('this program takes no arguments (one JSON object on stdin)')
+    p = places()
+    q = read_request()
+    argv, env, d, data, timeout = check(q, p)
+    return run(argv, env, d, data, timeout)
+
+
+if __name__ == '__main__':
+    sys.exit(main())
