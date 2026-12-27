@@ -64,3 +64,11 @@ c++ -O2 -std=c++17 learning/infer.cpp -o /tmp/buddy-infer
 Supply your own paths. A feature file holds one unpadded, channel-major array of little-endian float32 values, with two rows for Both or eleven for Fusion. See `train.example` for normalization and `test_training.py` for writing the array. The four output rows contain density and the three phase logits for one member. Combine members in Python to get the final count.
 
 This is an offline experiment. The regular firmware and hosted service do not import these files. The release contains no starter checkpoints, datasets, automatic account training jobs or model delivery service. The local trainer starts with seeded initialization, so results from a separately trained personal system are not a benchmark for this package.
+
+## Choose a model per exercise
+
+Once you have predictions from different models on the same later workouts,
+[compare the models and roll back regressions](selection.md). The selector checks
+rep totals and timing separately. Try the example with Python alone. You supply
+your own reviewed history and decide where to use the result. Existing firmware,
+saved recordings and model files are unchanged.

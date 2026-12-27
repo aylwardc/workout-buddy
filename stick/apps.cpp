@@ -6,7 +6,11 @@
 #include "ui.h"
 
 #include "tester.h"
-const AppMaker MENU_APPS[] = {liftApp, settingsApp};   // the testers' program: Lift and Settings only
+const AppMaker MENU_APPS[] = {
+  liftApp,
+  timerApp,
+  settingsApp,
+};
 const int MENU_COUNT = sizeof(MENU_APPS) / sizeof(MENU_APPS[0]);
 // TEST ONLY (POST /open): an app of the menu by its title, or nullptr.
 App *appByTitle(const String &t) {

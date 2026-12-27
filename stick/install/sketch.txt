@@ -2,6 +2,7 @@ stick.ino
 partitions.csv
 app_lift.cpp
 app_tester.cpp
+app_timer.cpp
 apps.cpp
 audio.cpp
 lift.cpp
@@ -59,3 +60,5 @@ ui.h
 update_note.h
 update_screen.h
 wifi_pick.h
+workout_timer.h
+workout_timer_ui.h

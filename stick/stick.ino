@@ -172,7 +172,7 @@ void setup() {
   Serial.begin(115200);
   gLock = xSemaphoreCreateRecursiveMutex();
   auto cfg = M5.config();
-  // The testers' program: only Lift and Settings. No asks or notes.
+  // The testers' program: Lift, Timer and Settings. No asks or notes.
   cfg.internal_spk = true;
   cfg.output_power = false;   // Workout Buddy doesn't use external 5 V.
   M5.begin(cfg);
@@ -181,7 +181,7 @@ void setup() {
   storageBegin();      // its own folder and settings (tester_fs.cpp, config.h)
   screenBegin();
   applyTimeZone();
-  audioBegin();        // Lift's count-in and stop beeps (audio.cpp)
+  audioBegin();        // Lift cues and optional Timer beeps (audio.cpp)
   liftBegin();
   appGo(appClock());
   testerBegin();       // the pairing kept, and whether this program was pulled from the service and is on trial

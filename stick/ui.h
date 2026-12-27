@@ -162,6 +162,7 @@ App *cardsApp();
 App *guardApp();
 App *btApp();
 App *liftApp();     // app_lift.cpp: Lift (trial), the motion recorder
+App *timerApp();
 void guardShowApp();
 // The recording screen the clock shows too (app_ask.cpp).
 bool noteScreenShowing();

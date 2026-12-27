@@ -117,3 +117,29 @@ link** on the access page and paste it in that browser. Keep the link private.
 > ask when I next train and wait for approval before writing a new dated plan.
 
 [Installation, pairing, missing sets and other troubleshooting](troubleshooting.md)
+
+## Timer
+
+From the clock, press **Front** for the menu, **Side** to select **Timer**
+and **Front** to open it. Timer works offline without a plan. It does not
+record sets or change your workout log.
+
+- **Stopwatch** counts up. Press Front to start.
+- **Intervals** starts with three rounds of 30 seconds of work and 15 seconds
+  of rest between rounds. Press Side to select Intervals, then Front to start.
+  The timer stops after the last work period and shows the total time.
+- **Work, Rest and Rounds** let you change the defaults. Press Side to move
+  through the rows. Press Front to increase a value or hold Front to decrease
+  it. Choose from 5 seconds to 10 minutes and 1 to 20 rounds. Set Rounds to 1
+  for a single countdown or Rest to Off for consecutive work periods.
+- **Beeps** starts off each time you open Timer. Press Front on that row to
+  enable one beep at each interval change and two at the finish.
+
+Press Front to pause or resume. During intervals, press Side to switch between
+elapsed and remaining time for the current work or rest period. Hold Side to
+reset. After the last round, press Front to repeat or Side for setup. Hold
+Side in setup to return to the menu. Interval settings last until restart.
+
+If Timer is missing, your stick may be running an earlier build. Ask your
+operator about a firmware update. The first-install USB kit erases the stick.
+Timer requires no service update or data migration.

@@ -225,8 +225,8 @@ void audioLoop() {
   if (toneOn) want = USE_SPEAKER;
   else if (micWanted) want = USE_MIC;
   else if (gNeedQuiet) want = USE_NONE;
-  // Warm up silently during the stillness check, so each acceptance can beep immediately.
-  else if (sndOn || liftPhase() == L_CALIBRATING) want = USE_SPEAKER;
+  // Warm up silently during calibration or just before an optional Timer cue.
+  else if (sndOn || liftPhase() == L_CALIBRATING || timerCueSoon()) want = USE_SPEAKER;
   else if (use == USE_SPEAKER && now - lastSoundMs < 3000) want = USE_SPEAKER;   // let the fade finish
   else want = USE_NONE;
   if (want != use) switchTo(want);

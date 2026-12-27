@@ -144,8 +144,9 @@ void soundPlay();                  // start (or restart the timer of) the sound 
 void soundStop();
 void soundChanged();               // S.sound / S.volume changed: follow at once
 void tonePlay(uint8_t tone, uint32_t ms, bool ramp);   // alarm tone (ms = 0: until toneStop)
-// A short cue of the Lift app (sg::CUE_COUNT_IN, CUE_DOUBLE) at volume 1..10 (capped on battery as always).
+// Short Lift and Timer cues at volume 1..10 (capped on battery as always).
 void cuePlay(uint8_t cue, uint32_t ms, int volume);
+bool timerCueSoon();               // warm the speaker only before an enabled interval cue
 uint32_t toneHeardMs();            // millis() when the current tone first reached the speaker (0 = not yet)
 void toneStop();
 bool toneActive();
