@@ -72,9 +72,12 @@
   .gallery .screens small { display:block; color:#505958; font-size:.85rem; font-weight:400 }
   .gallery .screens strong { font-weight:650 }
   .gallery:has([data-phase=rest][aria-pressed=true]) small:has(+ [data-design=dragon-gate])::after { content:" · 10×" }
+  #feedback { scroll-margin-top:1rem }
+  #feedback a { color:#115755; text-underline-offset:.18em }
+  #feedback .counts { color:#505958; font:.87rem/1.5 system-ui,sans-serif }
 </style>
 <article>
-  <header><strong>Workout Buddy</strong><time datetime="2026-12-23">December 23, 2026</time><a href="https://github.com/aylwardc/workout-buddy" rel="noreferrer">GitHub</a></header>
+  <header><strong>Workout Buddy</strong><time datetime="2026-12-23">December 23, 2026</time><a href="https://github.com/aylwardc/workout-buddy" rel="noreferrer">GitHub</a><a href="#feedback">Feedback</a></header>
   <h1>Letting an AI fitness coach “see” my performance and adjust in real time</h1>
   <h2>tl;dr</h2>
   <p>I used an M5Stack StickS3, an ESP32 device, to track workout performance, record data, and feed that to an LLM for live coaching.</p>
@@ -125,6 +128,34 @@
   <p>I can load the plan at home and record the whole workout offline. The stick saves each set until it can upload it. If I sync when I get home, that’s when my coach can review the workout.</p>
   <p>If I want feedback between sets, I can open the Today page in the Bluefy browser on my iPhone and connect to the stick over Bluetooth. My phone uploads each set over cellular data. I keep Bluefy on screen and my phone awake so syncing doesn’t pause.</p>
   </details>
+  <section id="feedback" aria-labelledby="feedback-heading">
+    <h2 id="feedback-heading">Try it or share an idea</h2>
+    <p>What would you want your coach to notice during a set? <a href="https://github.com/aylwardc/workout-buddy/discussions" rel="noreferrer">Join the discussion</a> to ask a question, suggest a feature or show what you built.</p>
+    <p>Found a bug? <a href="https://github.com/aylwardc/workout-buddy/issues/new" rel="noreferrer">Report it on GitHub</a>. Posts are public, so leave out personal details, workout logs and pairing codes.</p>
+    <p>Want to try Workout Buddy on a StickS3? The hosted pilot is invitation only. <a href="https://community.christopheraylward.com/test" rel="noreferrer">Let me know privately</a> and I can email you when a spot opens.</p>
+    <p class="counts">I count page loads by day and broad referral source, without cookies or visitor IDs. The counter stores no IP addresses or referring URLs.</p>
+  </section>
+  <script>
+  (() => {
+    if (location.origin !== 'https://aylwardc.github.io' ||
+        !['/workout-buddy/', '/workout-buddy/index.html'].includes(location.pathname) ||
+        navigator.globalPrivacyControl || navigator.doNotTrack === '1') return;
+    let source = 'direct';
+    if (document.referrer) {
+      const host = new URL(document.referrer).hostname;
+      const from = domain => host === domain || host.endsWith('.' + domain);
+      if (['reddit.com', 'redd.it'].some(from) || host === 'com.reddit.frontpage') source = 'reddit';
+      else if (['github.com', 'github.io'].some(from)) source = 'github';
+      else if (['google.com', 'bing.com', 'duckduckgo.com', 'search.yahoo.com'].some(from)) source = 'search';
+      else if (['x.com', 't.co', 'bsky.app', 'facebook.com', 'linkedin.com', 'instagram.com', 'threads.com'].some(from)) source = 'social';
+      else source = 'other';
+    }
+    fetch('https://community.christopheraylward.com/view', {
+      method: 'POST', mode: 'cors', credentials: 'omit', referrerPolicy: 'no-referrer',
+      redirect: 'error', body: source, keepalive: true
+    }).catch(() => {});
+  })();
+  </script>
   <footer>The custom screens and on-device neural counting are experiments in my private build.</footer>
 </article>
 <script>
