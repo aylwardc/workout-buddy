@@ -41,6 +41,36 @@ the generated page as its owner before and after recovery. Remove the scratch ve
 Both modes exercise the runner's **same-user test path**. Unix permissions, sudo, systemd,
 external OAuth, HTTPS, the device and real Drive behavior require separate checks.
 
+## Upgrading the coach connector
+
+Version 0.3.0 changes how MCP clients read rest and speed. No firmware update,
+new pairing or bulk data migration is required.
+
+1. Update clients that read rest. In the paired connector, `get_sets` leaves
+   `Rest before (s)` blank and `start_chat` omits `rest`. Optional
+   `Recording gap (s)` and `gap_s` give elapsed seconds between visible
+   recordings. Treat missing values as unknown. Ask the lifter about rest
+   if it affects the decision.
+2. Pause writes, drain jobs, stop the service and back up the private data
+   and sheets. Stage a new code directory with the same configuration using
+   `deploy/prepare.py`. Verify the checksums, including `stick-server/coach_evidence.py`.
+   Keep the existing data root and the old code. Follow the code switch
+   instructions below, restart and refresh the MCP tool list.
+3. On a test account, read `get_sets`, then `setup_status`, then `get_sets`
+   again. Check `sync.warning` and confirm `sync.latest_visible` matches the
+   intended set. It can be absent. A fresh report of zero pending sets
+   cannot rule out an unseen set. `sync.rest_verified` remains false.
+   If the count or list changes, refresh before advising. Never repeat a
+   set to test sync.
+4. Inspect `Coach evidence` in a set, `latest_evidence` in `start_chat`
+   and `coach_evidence` in `get_reps` when present. Preserve the count
+   source. Respect `speed_use` even when raw speeds are available.
+   The first reported crossing and final loss can differ. Rep details
+   may be unavailable while a correction is pending.
+
+To roll back, drain jobs and stop the service. Select the previous code
+directory, restart and reconnect the client. Keep the current data and sheets.
+
 ## Upgrading for movement setup
 
 Version 0.2.0 adds optional movement descriptions to Today and the MCP tools.

@@ -16,6 +16,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import sheet  # noqa: E402
 import guide as G  # noqa: E402
+import coach_evidence as evidence
 import history as HIST  # noqa: E402  (H is the request handler below)
 import notes as NOTES  # noqa: E402
 
@@ -32,7 +33,7 @@ AT_ONCE = 4                     # tool calls worked on at the same time
 PROFILE_MAX = sheet.PROFILE_MAX  # letters in one section of the profile (About me, Goals, Program notes)
 NOTE_MAX = 300                  # letters in a note on a plan row or a set
 SUPPORTED = ['2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05']
-VERSION = '1.33'
+VERSION = '1.34'
 
 
 def _private_dir():
@@ -315,8 +316,8 @@ START_KEYS = W(
     'HH:MM:SS; HH:MM when the recording\'s own time is not on the home server), weight (lb), reps (the count taken), '
     'count ("said" = the user gave it, "none" = no count yet, and reps is left out; left out when it is the plan\'s '
     'reps, an assumption), ask (true only where one question "how many did you do?" is worth it), best (Best speed m/s), slowed '
-    '(Slowed %), past (Past limit at rep), speeds (Rep speeds m/s), eccentric (Eccentric times s), rest (Rest before, s: from the end of the recording '
-    'before to the start of this one, so it includes the time the stick ran before the first lift and after the last), '
+    '(Slowed %), past (Past limit at rep), speeds (Rep speeds m/s), eccentric (Eccentric times s), rest (legacy field, omitted by this connector), gap_s (from the end of the visible recording '
+    'before to the start of this one, without verifying rest), '
     'note (the Note column), planned_variation (prescribed), actual_variation (as stated by the user), '
     'setup and movement (this recording only, as in get_sets), '
     'warm_up (true for a set done for a warm-up plan '
@@ -414,7 +415,7 @@ MOVEMENT_SCHEMA = {
 TOOLS = [
     dict(name='start_chat', title='Start a chat: everything a coach needs, in one call',
          description=(
-             'CALL THIS FIRST after any required account check: one read-only call that gives what a coach needs to '
+             'CALL THIS FIRST after any required account check. ' + G.COACH_EVIDENCE + 'One read-only call that gives what a coach needs to '
              'start, so that a new chat knows the user without five other calls. It returns: the user\'s profile in three '
              'sections with their dates, as get_profile gives it (about_me, goals, program_notes, each with <key>_changed; '
              'read them first: About me says how they want to be coached, Goals what they want, Program notes why the '
@@ -467,7 +468,7 @@ TOOLS = [
          annotations={'readOnlyHint': True, 'openWorldHint': False}),
     dict(name='get_sets', title='Read the recorded sets',
          description=(
-             'The sets the user recorded in the last N days, oldest first, one row per set: ' + SETS_COLUMNS +
+             G.COACH_EVIDENCE + 'The sets the user recorded in the last N days, oldest first, one row per set: ' + SETS_COLUMNS +
              '; and, worked out by the home server (not columns of the sheet): ' + W(G.listing('', list(G.FIELDS), {
                  h: G.FIELDS[h]['short'] for h in G.FIELDS})) + '. ' + ADDED_WORDS + ' ' +
              SPEED_WORDS + ' ' + COUNT_WORDS + ' ' + REPLAY_WORDS + ' ' + DELETED_WORDS +
@@ -479,7 +480,7 @@ TOOLS = [
          annotations={'readOnlyHint': True, 'openWorldHint': False}),
     dict(name='get_reps', title='Read one set rep by rep',
          description=(
-             'The rep-by-rep rows of one set: ' + REPS_COLUMNS + ', and the set\'s replay link when it has one. '
+             'Respect coach_evidence.speed_use before using measurements. The rep-by-rep rows of one set: ' + REPS_COLUMNS + ', and the set\'s replay link when it has one. '
              'planned_variation and actual_variation give the prescribed and stated variations when known. ' +
              W(G.said_field('Setup').replace('"Setup"', 'setup')) + ' ' +
              G.said_field('Movement').replace('"Movement"', 'movement') + ' '
@@ -816,12 +817,12 @@ INSTRUCTIONS = (
     'This connector is the user\'s workout log, written by "the stick", a motion sensor they clip to the barbell, '
     'through their home server into a Google Sheet. After any required account check, start every chat with '
     'start_chat: one call gives their profile ("About me", "Goals", "Program notes"), '
-    'the notes earlier coaches left, today\'s plan, the last 3 days of each of today\'s exercises (every set with its rep speeds and the rest before '
+    'the notes earlier coaches left, today\'s plan, the last 3 days of each of today\'s exercises (every set with its rep speeds and any recording gap before '
     'it), a small history of each, how often they trained in the last 8 weeks and whether the stick is in touch. Use '
     'get_history for trends over weeks, months or a year (e1RM, the heaviest working set, days trained, mean slowdown, '
     'consistency). Set rows give upward speeds ("Rep speeds (m/s)") and downward times ("Eccentric times (s)", '
     'with "Rep order"). get_reps adds phase context, tempo, downward speed and travel, sticking point, tilt and path. '
-    + W(G.FACTS_ASK) + ' ' + G.MOVEMENT_ASK + ' ' + G.MOVEMENT_CHAT + G.MOVEMENT_PROMPT + ' ' + NOTES_RULES + ' ' + HEALTH_WORDS +
+    + W(G.FACTS_ASK) + ' ' + G.MOVEMENT_ASK + ' ' + G.MOVEMENT_CHAT + G.MOVEMENT_PROMPT + ' ' + G.COACH_EVIDENCE + NOTES_RULES + ' ' + HEALTH_WORDS +
     ' You are their coach: read what they did (get_sets, get_reps), their '
     'profile (get_profile), the PROGRAM (get_program) and what the stick shows today (get_plan). The program is the '
     'schedule and its rules: which days, which exercises, sets and reps, the slowdown mark, the weight each exercise '
@@ -898,26 +899,46 @@ def with_count(r):
     return r
 
 
+def _sync(rows, times, corrections):
+    # One snapshot, not a claim of atomic visibility across the device and log.
+    pending = (set(sheet.queue_names()) | set(sheet.uploads.pending())) - sheet.deleted_sets().keys()
+    now = int(time.time())
+    state = evidence.sync_state(paired_sticks(), pending, now)
+    ordered, gaps, sync = evidence.timeline(rows, times, state, now)
+    changed = evidence.corrections(rows, sheet.load_labels())
+    waiting = pending | {rec for rec, _, _ in corrections} | set(changed)
+    if waiting.intersection(str(r.get('Recording') or '') for r in rows):
+        sync['review_pending'] = True
+    return ordered, gaps, sync, waiting, changed
+
+
 def t_get_sets(a):
     days = a.get('days', 7)
     if isinstance(days, bool) or not isinstance(days, int) or not 1 <= days <= 365:
         raise Refused('days must be a whole number from 1 to 365.')
     tabs = read_tabs('Sets', 'Reps')
     rows = tabs['Sets']
-    if sheet.actual_reps_waiting(rows):
+    corrections = sheet.actual_reps_waiting(rows)
+    if corrections:
         sheet.spawn('learn-sync')
     today = sheet.today_here()
     since = today - datetime.timedelta(days=days - 1)
     keep = [r for r in rows if (set_day(r) or datetime.date.min) >= since]
 
-    keep.sort(key=lambda r: (set_day(r) or datetime.date.min, str(r.get('Time') or '').zfill(5)))
     undated = sum(1 for r in rows if set_day(r) is None)
     more = max(0, len(keep) - 300)
     reps_of = HIST.reps_by_recording(tabs['Reps'])
     tm = HIST.timing(keep, reps_of)
+    keep, gaps, sync, waiting, changed = _sync(keep, tm, corrections)
     keep = [with_times(with_count(with_replay(r)), tm, reps_of) for r in keep[-300:]]
     out = {'days': days, 'from': since.isoformat(), 'to': today.isoformat(), 'count': len(keep),
-           'sets': keep}
+           'sets': keep, 'sync': sync}
+    for row in keep:
+        rec = row.get('Recording')
+        if PAIRED is not None:
+            evidence.add_gap(row, gaps, rec)
+        evidence.corrected(row, changed)
+        row['Coach evidence'] = evidence.describe(row, reps_of.get(rec, []), rec in waiting)
     if more:
         out['left_out_older'] = '%d older sets in this period not shown (at most 300); ask for fewer days' % more
     if undated:
@@ -976,8 +997,11 @@ def phase_context(info, exercise, row=None, setup=None):
 
 
 def t_get_reps(a):
-    sets = sheet_rows_or_none('Sets')
-    reps = sheet_rows_or_none('Reps')
+    if PAIRED is None:
+        sets, reps = sheet_rows_or_none('Sets'), sheet_rows_or_none('Reps')
+    else:
+        tabs = read_tabs('Sets', 'Reps')
+        sets, reps = tabs['Sets'], tabs['Reps']
     rec = find_recording(sets + reps, a.get('recording'))
     if rec is None:
         raise deleted_refusal(a.get('recording')) or Refused(
@@ -998,6 +1022,16 @@ def t_get_reps(a):
     if setup:
         out['setup'] = setup
     out['phase_context'] = phase_context(info, head.get('Exercise'), head, setup)
+    if PAIRED is not None:
+        row = with_times(with_count(head), {}, {rec: mine})
+        changes = evidence.corrections([head], sheet.load_labels())
+        evidence.corrected(row, changes)
+        pending = rec in changes or rec in sheet.queue_names() or rec in sheet.uploads.pending()
+        out['coach_evidence'] = evidence.describe(row, mine, pending)
+        if pending:
+            out['reps'] = []
+            out['note'] = 'Update pending. Recheck this recording before using rep measurements.'
+            return out, 0
     out.update(HIST.variations(head))
     if out['phase_context']['concentric_is'] == 'up':
         timing = HIST.eccentric_timing(mine)
@@ -1216,6 +1250,7 @@ def t_set_plan(a):
     out_rows, problems = check_rows(rows, PLAN_KEYS, 'plan')
     if problems:
         raise Refused('Nothing was written. Fix these and send the whole plan again: ' + ' | '.join(problems))
+    previous = _previous_scopes('Plan', out_rows, day)
     n = sheet.write_plan(out_rows, date=day)
     p = sheet.plan(fresh=True)
     out = {'written_rows': n, 'for_date': 'undated (every day until removed)' if day == sheet.UNDATED else day.isoformat()}
@@ -1237,7 +1272,7 @@ def t_set_plan(a):
             out['note_undated'] = 'Today a plan written for today is shown; the undated rows apply on days with none.'
     out['when_the_stick_sees_it'] = PLAN_WHEN
     out.update(plan_fetch_info())
-    return _planning_result(out, out_rows), n
+    return _planning_result(out, out_rows, previous), n
 
 
 PROGRAM_KEYS = PLAN_KEYS | {'day', 'progression'}
@@ -1313,6 +1348,7 @@ def t_set_program(a):
             problems.append('day "%s" has %d rows: at most %d a day' % (k, n, sheet.MAX_PLAN))
     if problems:
         raise Refused('Nothing was written. Fix these and send the whole program again: ' + ' | '.join(problems))
+    previous = _previous_scopes('Program', out_rows)
     n = sheet.write_program(out_rows)
     p = _fresh_plan()
     _, by_day = program_view(p)
@@ -1325,7 +1361,7 @@ def t_set_program(a):
                              'never shown on the stick.')
     out['when_the_stick_sees_it'] = PLAN_WHEN
     out.update(plan_fetch_info())
-    return _planning_result(out, out_rows), n
+    return _planning_result(out, out_rows, previous), n
 
 
 def profile_answer(view, words=False):
@@ -1774,11 +1810,34 @@ def _chat_movement(plan, days, names, records):
     return result
 
 
-def _planning_result(out, rows):
+def _previous_scopes(tab, rows, day=None):
+    # Only a multi-row edit can need a tie-break. A failed optional read must
+    # not change the ordinary save path or erase another day's plan.
+    if len(rows) < 2:
+        return set()
+    result = set()
+    try:
+        headers, old = sheet._need().read(tab)
+        cols = sheet._cols(headers)
+        for r in old:
+            if tab == 'Plan':
+                try:
+                    old_day = sheet.parse_date(sheet._cell(r, cols['date']), sheet.today_here())
+                except ValueError:
+                    continue
+                if old_day != (None if day == sheet.UNDATED else day):
+                    continue
+            result.add((sheet.ex_key(sheet._cell(r, cols['ex'])), sheet._cell(r, cols['variation'])))
+    except sheet.SheetError:
+        return set()
+    return result
+
+
+def _planning_result(out, rows, previous=()):
     """Put one actionable question before the long plan, keeping readback warnings visible."""
     facts = facts_to_state(rows)
     gaps = facts.get('movement_to_state', [])
-    if not gaps:
+    if not gaps or out.get('warning') or out.get('delivery_warning'):
         return {**out, **facts}
     # A new variation outranks incidental gaps on existing lifts. Preserve the
     # full list in plan order for clients that already consume it.
@@ -1788,9 +1847,10 @@ def _planning_result(out, rows):
             return 0
         return 1 if any(k in fields for k in ('first', 'before', 'sides')) else 2
 
-    gap = min(gaps, key=rank)
-    if rank(gap) == 2:
+    important = [g for g in gaps if rank(g) < 2]
+    if not important:
         return {**out, **facts}
+    gap = min(important, key=lambda g: ((sheet.ex_key(g['exercise']), g['variation']) in previous, rank(g)))
     field = next(f for f in _MOVEMENT_QUESTIONS if f in gap['missing'])
     target = dict(exercise=gap['exercise'], variation=gap['variation'], field=field)
     return dict(movement_question=_MOVEMENT_QUESTIONS[field], movement_target=target,
@@ -2228,7 +2288,8 @@ def t_start_chat(a):
         p = f_plan.result()
         notes_rows = f_notes.result()
     sets_rows = tabs['Sets']
-    if sheet.actual_reps_waiting(sets_rows):
+    corrections = sheet.actual_reps_waiting(sets_rows)
+    if corrections:
         sheet.spawn('learn-sync')
     out = profile_answer(sheet.profile_view(tabs['Profile']))
     nst = NOTES.load(sheet._need(), sets_rows, rows=notes_rows)
@@ -2263,7 +2324,18 @@ def t_start_chat(a):
     for k, _ in order:
         want |= set(days.days_of(k)[-3:])
     need = [days.rows[s['rec']] for d in sorted(want) for s in days.by_day[d]]
+    # Include the latest day even when a new exercise is absent from the plan.
+    if days.days and days.days[-1] not in want:
+        need.extend(days.rows[s['rec']] for s in days.by_day[days.days[-1]])
     tm = HIST.timing(need, reps_of)
+    _, gaps, sync, waiting, changed = _sync(need, tm, corrections)
+    out['sync'] = sync
+    rec = sync.get('latest_visible')
+    if rec:
+        row = with_times(with_count(days.rows[rec]), tm, reps_of)
+        evidence.corrected(row, changed)
+        out['latest_evidence'] = dict(recording=rec, exercise=row.get('Exercise'), start=row.get('Start'),
+                                      **evidence.describe(row, reps_of.get(rec, []), rec in waiting))
     import today
     exs = []
     first_shown = None
@@ -2284,8 +2356,26 @@ def t_start_chat(a):
             e['recent'] = []
             for d in rec_days:
                 warm = days.day(d)['warm']
-                e['recent'].append({'date': d.isoformat(), 'sets': [compact(days.rows[s['rec']], s, tm, reps_of, warm)
-                                                                     for s in days.by_day[d] if s['key'] == k]})
+                entries = [s for s in days.by_day[d] if s['key'] == k]
+                entries.sort(key=lambda s: evidence.order(days.rows[s['rec']], tm))
+                recent = [compact(days.rows[s['rec']], s, tm, reps_of, warm) for s in entries]
+                if PAIRED is not None:
+                    for item in recent:
+                        evidence.add_gap(item, gaps, item['rec'], compact=True)
+                        if item['rec'] in waiting:
+                            for field in ('speeds', 'slowed', 'past', 'best', 'eccentric'):
+                                item.pop(field, None)
+                            item['review_pending'] = True
+                        if item['rec'] in changed:
+                            n = changed[item['rec']]
+                            item['count'] = 'none' if n is None else 'said'
+                            if n is None:
+                                item.pop('reps', None)
+                                item['ask'] = True
+                            else:
+                                item['reps'] = n
+                                item.pop('ask', None)
+                e['recent'].append({'date': d.isoformat(), 'sets': recent})
             first_shown = min(first_shown or rec_days[0], rec_days[0])
             e['history'] = HIST.small_history(days, k)
         exs.append(e)

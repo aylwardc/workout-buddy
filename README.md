@@ -37,7 +37,16 @@ only confirmed answers. I can correct a single recording without changing future
 workouts. These descriptions give the coach context. They do not change the count
 or prove where a rep began.
 
-See the [server upgrade notes](deploy/README.md#upgrading-for-movement-setup) for v0.2.0.
+## When a set arrives late
+
+If my second set uploads after my third, the coach can flag the missing recording.
+Once it arrives, the coach can see the sets in recording order. A gap between
+recordings can include time I spent lifting, so I still confirm my rest when it
+matters. The coach can also see where a rep count came from, when I first crossed
+a speed loss mark and how I finished the set.
+
+[Upgrade the coach connector for v0.3.0](deploy/README.md#upgrading-the-coach-connector).
+The stick can keep its current firmware.
 
 ## Letting the coach design the screen
 

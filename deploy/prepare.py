@@ -15,7 +15,7 @@ B3 = ROOT / 'stick-server/testers/b3'
 DEFAULT_BASE = '/srv/workout-buddy'
 # Explicit paths work in an unpacked source archive. Never walk a checkout for data.
 MODULES = {
-    'stick-server': 'coach guide heights_page history liftfiles notes replay_server sheet '
+    'stick-server': 'coach coach_evidence guide heights_page history liftfiles notes replay_server sheet '
                     'sheets_api today today_page uploads',
     'stick-server/testers': 'connector dashboard device_control phone_relay front installer invitations pages pairing releases runner signin_page tester',
     'lift': 'analyze analyze_v2 export_expected learn liftcal profile_wire synth',

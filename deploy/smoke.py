@@ -28,8 +28,12 @@ def recording(google, fake_google, coach, tid, origin, code, signed):
     generator = code / 'lift/replay/madeup.py'
     shutil.copyfile('madeup.py', generator)
     fake_google.ESP32 = str(code)
-    data = fake_google.madeup_recording(str(Path.cwd() / 'demo.bin'), 'Demo press', reps=4, weight=50, sets=2, planned=5,
-                                        start=time.time() - 60)
+    # Keep all recordings on the same UTC date, even at midnight.
+    start = (int(time.time()) // 600 - 1) * 600
+    data, middle, last = [
+        fake_google.madeup_recording(str(Path.cwd() / 'demo.bin'), 'Demo press', reps=4, weight=50,
+                                     sets=3, set_no=i+1, seed=i+3, planned=5, start=start+offset)
+        for i, offset in enumerate((0, 123, 160))]
     generator.unlink()
     receipt = signed('/stick/lift/up?n=7', data)
     assert receipt['sha256'] == hashlib.sha256(data).hexdigest() and not receipt['already']
@@ -75,7 +79,66 @@ def recording(google, fake_google, coach, tid, origin, code, signed):
     assert not error and json.loads(recent)['movement_defaults'][0]['movement']['origin'] == 'floor'
     print('PASS recording correction preserves the future default')
     assert name not in str(google.shown('bravo'))
+    sync_check(coach, tid, signed, name, middle, last)
     return path
+
+
+def sync_check(coach, tid, signed, name, middle, last):
+    """A delayed second set must not turn the first-to-third interval into rest."""
+    def read(tool, **args):
+        result, error = coach.run_coach(tid, tool, args, by='Demo')
+        assert not error, tool
+        return json.loads(result)
+
+    def report(pending):
+        state = dict(grant='', nonce=secrets.token_hex(8), seconds=0, battery_pct=80, plugged=0,
+                     free_bytes=800000, pending_sets=pending, wifi_radio=1, relay=0, calibrated=1,
+                     visible=-1, saved_matches=-1, rssi=-60, brightness=2, wifi=1, bluetooth=0,
+                     version=time.strftime('%Y%m%d-%H%M', time.gmtime()), build='release', ack='', result='')
+        signed('/stick/control', json.dumps(state).encode())
+
+    def visible(count):
+        # The upload receipt can arrive before the server schedules analysis.
+        for _ in range(90):
+            view = read('get_sets')
+            if len(view['sets']) == count and view['sync']['state'] != 'pending':
+                return view
+            time.sleep(.5)
+        raise AssertionError('log did not settle')
+
+    before = read('get_sets')
+    only, = before['sets']
+    assert only['Coach evidence']['count_source'] == 'the user said it'
+    assert only['Coach evidence']['reps'] == 4
+    assert read('get_reps', recording=name)['coach_evidence'] == only['Coach evidence']
+    report(0)
+    c = signed('/stick/lift/up?n=9', last)['stored']
+    partial = visible(2)
+    assert partial['sync']['latest_visible'] == c and 'missing' in partial['sync']['warning']
+    tail = partial['sets'][-1]
+    assert tail['Rest before (s)'] == '' and 'Recording gap (s)' not in tail
+    assert 'missing' in tail['Sync warning']
+    b = signed('/stick/lift/up?n=8', middle)['stored']
+    visible(3)
+    report(1)
+    waiting = read('get_sets')
+    assert waiting['sync']['state'] == 'pending'
+    assert all('Recording gap (s)' not in row for row in waiting['sets'])
+    retry = signed('/stick/lift/up?n=8', middle)
+    assert retry['already'] and retry['stored'] == b
+    report(0)
+    final = visible(3)
+    assert final['sync']['rest_verified'] is False
+    assert [r['Recording'] for r in final['sets']] == [name, b, c]
+    assert final['sets'][0]['Coach evidence']['reps'] == 4
+    assert all(r['Rest before (s)'] == '' for r in final['sets'])
+    chat = read('start_chat')
+    assert chat['sync']['latest_visible'] == chat['latest_evidence']['recording'] == c
+    group, = chat['exercises'][0]['recent']
+    assert [r['rec'] for r in group['sets']] == [name, b, c]
+    assert all('rest' not in r for r in group['sets'])
+    assert 0 < group['sets'][-1]['gap_s'] == final['sets'][-1]['Recording gap (s)'] < 37
+    print('PASS delayed upload, pending report, duplicate receipt, corrected count and visible gaps')
 
 
 def finish_jobs(runner, timeout=120):
@@ -219,6 +282,10 @@ def exercise():
                 assert saved['movement_target'] == dict(exercise=name, variation='', field='first')
                 rc, out, _ = R.run(tid, 'stick-plan', ['--via', 'public', '--fresh'])
                 assert rc == 0 and name in out
+            old = dict(exercise='Example press', sets=2, reps=5)
+            new = dict(old, variation='floor')
+            result, error = C.run_coach(b, 'set_plan', dict(rows=[old, new]), by='Demo')
+            assert not error and json.loads(result)['movement_target']['variation'] == 'floor'
             setup = dict(origin='floor', before='once', first='raise', after='put_away',
                          sides='together', source='confirmed')
             text, error = C.run_coach(a, 'set_exercise', dict(exercise='Demo press', movement=setup), by='Demo')

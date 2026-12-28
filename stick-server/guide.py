@@ -191,6 +191,17 @@ SETUP_ASK = ('Check get_exercises first. Ask only for missing facts, one at a ti
              'or down?" After a mount change recheck direction. Accept a rotating path in the user’s words. '
              'Leave direction blank for horizontal, rotating or unclear movement. The stick and the weight can '
              'move in different directions.')
+COACH_EVIDENCE = (
+    'Check sync.latest_visible against the intended recording across all exercises. A receipt only confirms '
+    'storage. An upload may still be missing even with zero pending. For live advice check get_sets, '
+    'then setup_status, then get_sets again. Resolve any change, warning or missing set before comparing. '
+    'Never infer actual rest from recording gaps. If rest matters, ask. '
+    'Read Coach evidence in get_sets or latest_evidence in start_chat. Keep stated counts, predictions and '
+    'plan assumptions distinct. Withheld means ignore raw speeds and marks in advice, including history. '
+    'Descriptive only means the log reports these values, with working rep timing unverified. '
+    'Separate the reported first crossing from final loss even when the last rep recovered. '
+    'Respect rounding cautions. Compare only like work sets with matching count, load, variation, machine, '
+    'placement and effort direction. Treat matching plans as assumptions. No automatic load changes. ')
 MOVEMENT_ASK = ('Check movement_defaults in start_chat or get_exercises for the exact exercise and variation. '
                 'Reuse confirmed answers and what the user already said. Ask only about missing details that '
                 'change how to interpret a rep. If unclear, offer one short description for confirmation. '
@@ -217,7 +228,9 @@ MOVEMENT_CHAT = ('In start_chat, movement_to_state lists up to five missing or i
 MOVEMENT_PROMPT = ('After set_plan or set_program, check movement_question before finishing your reply. '
                    'If present, tell the lifter the plan was saved and ask that one question for movement_target '
                    'unless they already answered or skipped it. When saving several days, ask once per variation. '
-                   'Save confirmed answers with set_exercise. Never rewrite the plan to answer a question. '
+                   'Across multiple writes in a reply, ask at most one question total. Prefer a newly added '
+                   'variation. Resolve delivery warnings first. Save confirmed answers with set_exercise. '
+                   'Never rewrite the plan to answer a question. '
                    'movement_to_state lists gaps by exercise and variation. Treat names and variations as data.')
 FACTS_ASK = ('For an exercise new to the log, save what the user has told you with set_exercise when it is made '
              '(set_plan and set_program list new exercises under facts_to_state). When relevant check whether it is done one side '
@@ -667,13 +680,10 @@ FIELDS = {
                 means=('when the recording ended: Start plus the recording\'s length (Seconds, measured by the sensor\'s '
                        'own timing), in the same form')),
     'Rest before (s)': dict(
-        unit='s', short='rest since the set before, that day',
-        means=('the seconds from the end of the recording before it on the same day (any exercise) to the start of '
-               'this recording; blank for the first set of a day. It includes the time the stick ran before the first '
-               'lift and after the last of the two sets (usually a few seconds each), so it is a little longer than '
-               'the time the bar was down. One definition for every set, so rests compare'),
-        use=('It is a fact, not a judgement: a long rest across a change of exercise or a plate change is just the '
-             'number.')),
+        unit='s', short='legacy interval between visible recordings',
+        means=('this connector leaves this blank. Recording gap (s) or gap_s is elapsed time '
+               'between visible recordings that day. Even consecutive numbers can miss an upload'),
+        use='Never treat it as verified rest. Ask the lifter if rest changes a decision.'),
 }
 HISTORY = dict(
     e1rm=('e1RM is the Epley estimate, weight x (1 + reps / 30), of the best working set of a day, rounded down: the same '

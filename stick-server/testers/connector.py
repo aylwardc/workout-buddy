@@ -665,6 +665,10 @@ def paired_for(sub, setup_conn=None):
         if r.get('sub') != sub:
             continue
         item = dict(stick=sid, paired=r.get('paired'), last_seen=r.get('last_seen'), ended=r.get('ended'))
+        if DC.active(r, sub):
+            # No device commands, grants or app identifiers on routine log reads.
+            report = r.get('device') or {}
+            item['sync'] = {k: report[k] for k in ('at', 'pending_sets') if k in report}
         if setup_conn and DC.active(r, sub):
             report = r.get('device', {})
             cmd = dict(r.get('request') or {})
