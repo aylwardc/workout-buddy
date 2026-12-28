@@ -45,7 +45,12 @@ recordings can include time I spent lifting, so I still confirm my rest when it
 matters. The coach can also see where a rep count came from, when I first crossed
 a speed loss mark and how I finished the set.
 
-[Upgrade the coach connector for v0.3.0](deploy/README.md#upgrading-the-coach-connector).
+I can ask my coach which earlier sets had the same load and rep count.
+With two recording IDs it can also explain why a set was left out.
+If I report two blocks of two reps in one recording, the coach keeps
+the total of four without inventing separate speeds.
+
+[Read compact history and upgrade the connector](deploy/README.md#compact-set-history).
 The stick can keep its current firmware.
 
 ## Letting the coach design the screen

@@ -33,7 +33,7 @@ AT_ONCE = 4                     # tool calls worked on at the same time
 PROFILE_MAX = sheet.PROFILE_MAX  # letters in one section of the profile (About me, Goals, Program notes)
 NOTE_MAX = 300                  # letters in a note on a plan row or a set
 SUPPORTED = ['2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05']
-VERSION = '1.34'
+VERSION = '1.35'
 
 
 def _private_dir():
@@ -184,11 +184,16 @@ def check_note(n, most=None, what='A note'):
     return n
 
 
-def sheet_rows_or_none(table, deleted_too=False):
+def sheet_rows_or_none(table, deleted_too=False, *, context=False):
 
 
     try:
-        rows = sheet.read_table(table)
+        if context:
+            headers, cells = sheet._need().read(table)
+            coach_history.check_headers(sheet, table, headers)
+            rows = [dict(zip(headers, row)) for row in cells]
+        else:
+            rows = sheet.read_table(table)
     except sheet.SheetError as e:
         if 'no such tab' in str(e):
             return []
@@ -822,7 +827,10 @@ INSTRUCTIONS = (
     'the notes earlier coaches left, today\'s plan, the last 3 days of each of today\'s exercises (every set with its rep speeds and any recording gap before '
     'it), a small history of each, how often they trained in the last 8 weeks and whether the stick is in touch. Use '
     'get_history for trends over weeks, months or a year (e1RM, the heaviest working set, days trained, mean slowdown, '
-    'consistency). Set rows give upward speeds ("Rep speeds (m/s)") and downward times ("Eccentric times (s)", '
+    'consistency). For one known recording use get_set_context to read its count, source, measurements and '
+    'earlier sets with the same recorded load and reps. Check unverified_fields, count sources, reported blocks '
+    'and sync before comparing. A missing match does not mean there was no earlier work. Use get_sets to find '
+    'recording IDs and get_reps for details. Set rows give upward speeds ("Rep speeds (m/s)") and downward times ("Eccentric times (s)", '
     'with "Rep order"). get_reps adds phase context, tempo, downward speed and travel, sticking point, tilt and path. '
     + W(G.FACTS_ASK) + ' ' + G.MOVEMENT_ASK + ' ' + G.MOVEMENT_CHAT + G.MOVEMENT_PROMPT + ' ' + G.COACH_EVIDENCE + NOTES_RULES + ' ' + HEALTH_WORDS +
     ' You are their coach: read what they did (get_sets, get_reps), their '
@@ -924,14 +932,15 @@ def _sync(rows, times, corrections, changed=None):
     return ordered, gaps, sync, waiting, changed
 
 
-def t_get_sets(a):
+def t_get_sets(a, *, notify=True, tabs=None, context_id=None):
     days = a.get('days', 7)
     if isinstance(days, bool) or not isinstance(days, int) or not 1 <= days <= 365:
         raise Refused('days must be a whole number from 1 to 365.')
-    tabs = read_tabs('Sets', 'Reps')
+    if tabs is None:
+        tabs = read_tabs('Sets', 'Reps', context=not notify)
     rows, duplicates = evidence.unique_sets(tabs['Sets'])
     corrections = sheet.actual_reps_waiting(rows)
-    if corrections:
+    if notify and corrections:
         sheet.spawn('learn-sync')
     today = sheet.today_here()
     since = today - datetime.timedelta(days=days - 1)
@@ -939,12 +948,17 @@ def t_get_sets(a):
 
     undated = sum(1 for r in rows if set_day(r) is None)
     more = max(0, len(keep) - 300)
-    reps_of = HIST.reps_by_recording(tabs['Reps'])
+    deferred = context_id is not None and callable(tabs['Reps'])
+    reps_of = {} if deferred else HIST.reps_by_recording(tabs['Reps'])
     tm = HIST.timing(keep, reps_of)
     keep, gaps, sync, waiting, changed = _sync(keep, tm, corrections)
     evidence.warn_duplicates(sync, gaps, duplicates)
+    if context_id is not None:
+        keep = coach_history.same_exercise(keep[-300:], context_id)
+        if deferred:
+            reps_of = HIST.reps_by_recording(tabs['Reps']({r.get('Recording') for r in keep}))
     snapshots = {}
-    keep = [with_times(with_count(with_replay(r)), tm, reps_of, kept=HIST.recording_snapshot(r, snapshots))
+    keep = [with_times(with_count(with_replay(r) if context_id is None else r), tm, reps_of, kept=HIST.recording_snapshot(r, snapshots))
             for r in keep[-300:]]
     out = {'days': days, 'from': since.isoformat(), 'to': today.isoformat(), 'count': len(keep),
            'sets': keep, 'sync': sync}
@@ -954,6 +968,8 @@ def t_get_sets(a):
             evidence.add_gap(row, gaps, rec)
         evidence.corrected(row, changed)
         row['Coach evidence'] = evidence.describe(row, reps_of.get(rec, []), rec in waiting)
+        if not notify:
+            coach_history.check_blocks(row, reps_of.get(rec, []), sheet)
     if more:
         out['left_out_older'] = '%d older sets in this period not shown (at most 300); ask for fewer days' % more
     if undated:
@@ -1051,6 +1067,14 @@ def t_get_reps(a):
         pending = (rec in changes or rec in sheet.queue_names() or rec in sheet.uploads.pending()
                    or bool(sheet.actual_reps_waiting([head])))
         out['coach_evidence'] = evidence.describe(row, mine, pending)
+        if out['coach_evidence'].get('block_issue'):
+            out['reps'] = []
+            out['note'] = 'Block details disagree. Rep measurements are withheld until they agree.'
+            return out, 0
+        if 'reported_runs' in out['coach_evidence']:
+            out['reps'] = []
+            out['note'] = 'Reported runs have no separate measured rows. The count is saved.'
+            return out, 0
         if pending or out['coach_evidence'].get('reps') == 0:
             out['reps'] = []
             out['note'] = ('Update pending. Rep measurements are unavailable for this revision.' if pending else
@@ -2068,19 +2092,23 @@ def t_stick_status(a):
     return out, len(q)
 
 
-def read_tabs(*names):
+def read_tabs(*names, context=False):
     """Several tabs read at the same time: one call ("readmany", lift-exercise-facts) where the sheet's script knows it,
     else one call to the script each, in parallel (the answer waits for the slowest, not for all of them in turn).
     {name: rows}; a tab not made yet is []."""
     import concurrent.futures
     try:
         got = sheet._need().read_many(list(names))
+        if context:
+            for table in names:
+                if table in got:
+                    coach_history.check_headers(sheet, table, got[table][0])
         out = {n: [dict(zip(got[n][0], r)) for r in got[n][1]] if n in got else [] for n in names}
         return {n: sheet.live(v) if n in ('Sets', 'Reps') else v for n, v in out.items()}
     except NotImplementedError:
         pass
     with concurrent.futures.ThreadPoolExecutor(len(names)) as ex:
-        futs = {n: ex.submit(sheet_rows_or_none, n) for n in names}
+        futs = {n: ex.submit(sheet_rows_or_none, n, context=context) for n in names}
         return {n: f.result() for n, f in futs.items()}
 
 
@@ -2334,7 +2362,10 @@ def _recent_quality(item, row, reps_of, pending):
             item.pop(field, None)
     if 'caution' in card:
         item['speed_caution'] = card['caution']
-    if pending or card.get('reps') == 0 or evidence.exercise_conflict(row, mine):
+    if 'reported_runs' in card:
+        item['reported_runs'] = card['reported_runs']
+    if (pending or 'reported_runs' in card or card.get('block_issue') or
+            card.get('reps') == 0 or evidence.exercise_conflict(row, mine)):
         item.pop('eccentric', None)
     if pending:
         item['review_pending'] = True
@@ -2808,6 +2839,9 @@ def main(argv):
         return 0 if cmd in ('help', '-h', '--help') else 1
     return 0
 
+
+import coach_history
+coach_history.install(sys.modules[__name__], 'projected')
 
 if __name__ == '__main__':
     sys.exit(main(sys.argv[1:]))

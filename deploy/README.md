@@ -41,6 +41,60 @@ the generated page as its owner before and after recovery. Remove the scratch ve
 Both modes exercise the runner's **same-user test path**. Unix permissions, sudo, systemd,
 external OAuth, HTTPS, the device and real Drive behavior require separate checks.
 
+## Compact set history
+
+For a full coach connection, find exact recording IDs with `get_sets`.
+Call the read-only `get_set_context` tool with `{"recording":"<target ID>"}`.
+It considers the latest 300 visible sets across exercises in the window
+(`days` 1–365, default 90) and returns the selected set and up to `limit`
+earlier sets (1–5, default 3). Check the date, count source, sync warnings
+and `unverified_fields`. The same exercise, recorded load and rep total
+do not establish the same setup. Known setup conflicts, different blocks
+and known warm-ups can prevent comparison. Gaps do not establish rest.
+
+Add `"explain_recording":"<other ID>"` to the same request for the first
+selection reason. An included set has a rank. An omitted one can have
+a different count or fall beyond the limit. A `no match` reply leaves
+existence unresolved. The explanation applies only to this read and
+includes current corrections. Match replies to the request ID, account
+and both recordings. Discard older replies after edits and read again.
+Without the option, the response has grouped omissions and no explanation.
+
+When the saved answer and the sheet agree on `2+2` for a combined
+recording, look for four reps and `reported_runs: [2, 2]`. Distinguish
+those reported blocks from `recorded_blocks`. Without separate
+measurements, expect withheld speeds and an empty `get_reps.reps`
+array. Keep the count and source. Recheck pending or conflicting
+corrections after sync before comparing sets.
+
+After a same-total edit from `1+2` to `3`, the old split can linger in
+`Counted by`. The coach keeps the stated total and source, withholds
+the disputed measurements and skips that slowdown in history. Read
+again after the sheet catches up. The old caption alone cannot confirm
+separate blocks.
+
+### Upgrade from v0.3.1
+
+1. Pause writes, drain uploads and jobs, stop the service and back up
+   account state and sheets. Keep the existing code, data root, pairing
+   and configuration. No sheet migration or stick update is needed.
+2. Stage with the new `deploy/prepare.py` and verify the checksums.
+   Under `stick-server/` keep `coach.py`, `coach_evidence.py`,
+   `coach_history.py` and `context_reader.py` together. Follow the
+   [code switch procedure](#backup-restore-and-rollback), restart and
+   refresh the client tool list or reconnect. Existing calls keep their
+   input formats. Use `get_sets` and `get_reps` if the tool is absent.
+3. Check a test account before reopening access. Compare the same
+   recording across the three reads, with and without an explanation.
+   Check a second account cannot retrieve it. A customized sheet layout
+   may require a full read. Resolve duplicate measurement headers.
+4. To roll back, drain jobs and stop again. Select the saved v0.3.1
+   code, restart and refresh tools. Keep current data and sheets.
+   Compact history disappears and older views can again show a saved
+   block correction as pending or show measurements for a stale split.
+   Verify the saved answer and caption before using those measurements.
+   For earlier releases follow the [writer precautions](#protecting-corrections-during-an-upgrade).
+
 ## Protecting corrections during an upgrade
 
 Upgrading from v0.3.0 to v0.3.1 updates the server. Keep your stick firmware, pairing and saved

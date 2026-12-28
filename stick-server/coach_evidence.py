@@ -4,6 +4,7 @@ from datetime import datetime
 import math
 import re
 
+import coach_history
 import history
 import sheet
 
@@ -144,6 +145,22 @@ def exercise_conflict(row, reps):
     return any(str(r.get('Exercise') or '').strip() and sheet.ex_key(str(r['Exercise'])) != key for r in reps)
 
 
+def combined_runs(row):
+    """Runs reported for one recording without corresponding separate measured sides."""
+    total, runs = sheet.parse_reps(row.get('Actual reps'))
+    if (runs and len(runs) > 1 and total == _number(row.get('Reps')) and
+            sheet.count_source(row.get('Counted by')) == 'said' and not sheet.row_sides(row)):
+        return runs
+    return None
+
+
+def stale_split(row):
+    """A combined recording can retain the old split after a same-total edit."""
+    words = sheet._bare_counted(row.get('Counted by'))
+    return (bool(coach_history.split_caption(words, sheet)) and
+            not sheet.row_sides(row) and not combined_runs(row))
+
+
 def describe(row, reps, pending=False):
     """Use only this recording's facts and the same read of Sets and Reps."""
     n = _number(row.get('Reps'))
@@ -161,6 +178,12 @@ def describe(row, reps, pending=False):
         reason = 'correction or upload pending'
     elif result.get('reps') == 0:
         reason = 'zero working reps reported'
+    elif combined_runs(row):
+        result['reported_runs'] = combined_runs(row)
+        reason = 'reported runs without separate measurements'
+    elif stale_split(row):
+        reason = coach_history.CONFLICT
+        result['block_issue'] = reason
     elif exercise_conflict(row, reps):
         reason = 'rep exercise differs from set'
     elif 'reps' not in result or row.get('Worth asking how many') or sheet.unclear(row):
@@ -239,7 +262,8 @@ def corrections(rows, labels):
         # Repeating an already stated count can still leave a newer write in flight.
         elif ((linked and label.get('pending_sheet')) or not actual or
               sheet.count_source(r.get('Counted by')) != 'said' or
-              n != _number(r.get('Reps')) or (len(runs) > 1 and runs != sides)):
+              n != _number(r.get('Reps')) or
+              (len(runs) > 1 and runs != sides and not (has_local and combined_runs(r) == runs))):
             changes[rec] = n
     return changes
 
@@ -253,7 +277,8 @@ def corrected(row, changes):
         row['Count source'] = 'the user said it' if n is not None else 'no count yet'
         row['Counted by'] = 'pending correction' if n is not None else 'check conflicting answers'
         row['Worth asking how many'] = n is None
-    elif row.get('Count source') != 'the user said it' or _number(row.get('Reps')) != 0:
+    elif not (combined_runs(row) or stale_split(row) or
+              (row.get('Count source') == 'the user said it' and _number(row.get('Reps')) == 0)):
         return
     # Even after the set row updates, old rep rows may still be present.
     for key in ('Best speed (m/s)', 'Last speed (m/s)', 'Slowed (%)', 'Past limit at rep',

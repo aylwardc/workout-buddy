@@ -139,6 +139,35 @@ def sync_check(coach, tid, signed, name, middle, last):
     assert all('rest' not in r for r in group['sets'])
     assert 0 < group['sets'][-1]['gap_s'] == final['sets'][-1]['Recording gap (s)'] < 37
     print('PASS delayed upload, pending report, duplicate receipt, corrected count and visible gaps')
+    check_history(read, coach.R, name, b, c, signed, middle)
+
+
+def check_history(read, runner, first, prior, target, signed, middle):
+    """The last two sets share the plan. A saved split on the middle one changes the comparison."""
+    # Visible sheet rows can precede detached replay and analysis jobs.
+    # Compare two reads only after those jobs have finished.
+    finish_jobs(runner)
+    ordinary = read('get_set_context', recording=target)
+    assert 'explanation' not in ordinary and ordinary['rest_verified'] is False
+    focused = read('get_set_context', recording=target, explain_recording=prior)
+    assert focused.pop('explanation') == dict(status='included', position=1)
+    assert focused == ordinary, [k for k in focused.keys() | ordinary.keys() if focused.get(k) != ordinary.get(k)]
+    assert focused['earlier_same_load_and_reps'][0]['recording'] == prior
+    assert focused['selected']['count_source'] == 'the plan (an assumption)'
+    read('correct_set', recording=prior, reps='2+2')
+    finish_jobs(runner)
+    retry = signed('/stick/lift/up?n=8', middle)
+    assert retry['already'] and retry['stored'] == prior
+    finish_jobs(runner)
+    saved = read('get_set_context', recording=prior, explain_recording=first)
+    row = saved['selected']
+    assert row['reps'] == 4 and row['count_source'] == 'the user said it'
+    assert row['reported_runs'] == [2, 2] and 'recorded_blocks' not in row
+    assert row['speed_use'] == 'withheld' and 'displayed_speed_m_s' not in row
+    assert saved['explanation']['reason'] == 'different or absent reported blocks'
+    detail = read('get_reps', recording=prior)
+    assert detail['reps'] == [] and detail['coach_evidence']['reported_runs'] == [2, 2]
+    print('PASS compact history, explanation and reported blocks after a signed retry')
 
 
 def finish_jobs(runner, timeout=120):
