@@ -41,6 +41,31 @@ the generated page as its owner before and after recovery. Remove the scratch ve
 Both modes exercise the runner's **same-user test path**. Unix permissions, sudo, systemd,
 external OAuth, HTTPS, the device and real Drive behavior require separate checks.
 
+## Upgrading for movement setup
+
+Version 0.2.0 adds optional movement descriptions to Today and the MCP tools.
+Existing accounts and sticks can continue without answering. No firmware update
+or bulk data migration is required.
+
+1. Pause writes, drain account jobs and stop the service. Back up the private
+   data directory and sheets. Keep the old code and configuration for rollback.
+2. Stage the new source with the same configuration and verify the checksums.
+   Follow the installation instructions for the versioned code directory.
+   Keep the existing data root, account permissions, credentials and pairing.
+   Skip first-time account creation. Switch the current code link and restart.
+3. Check Today and read the existing plan. Refresh the MCP client’s tool list
+   or reconnect it. On a test account, save a new plan with an unfamiliar
+   exercise. Look for `movement_question` and `movement_target` in the
+   `set_plan` or `set_program` reply. Use `set_exercise` for confirmed
+   defaults and `correct_set` for one recording. Clients decide how to
+   present the question. Skipping it leaves the workout available.
+4. Check that other clients preserve the optional Variation column before
+   rewriting a weekly program. If a recording arrives late, a missing or
+   ambiguous historical match can leave its description unknown. Check that
+   recording before correcting it. To roll back, drain jobs and switch back
+   to the saved code. Keep newer settings and sheet rows intact and avoid
+   rewriting variations with an older client.
+
 ## Configure and stage
 
 Copy [example.json](example.json) outside the source tree. Replace every example value.

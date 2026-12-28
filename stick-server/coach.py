@@ -318,7 +318,7 @@ START_KEYS = W(
     '(Slowed %), past (Past limit at rep), speeds (Rep speeds m/s), eccentric (Eccentric times s), rest (Rest before, s: from the end of the recording '
     'before to the start of this one, so it includes the time the stick ran before the first lift and after the last), '
     'note (the Note column), planned_variation (prescribed), actual_variation (as stated by the user), '
-    'setup (the recording\'s own facts, as in get_sets), '
+    'setup and movement (this recording only, as in get_sets), '
     'warm_up (true for a set done for a warm-up plan '
     'row). A field left out is blank or does not apply, never zero. get_sets gives the same sets with every column, '
     'the full Start and End and the replay link. ' + ' '.join([
@@ -391,6 +391,26 @@ SETUP_PROPERTIES = {
                     'description': 'The first action, lowering the weight (eccentric) or lifting it (concentric).'},
 }
 
+MOVEMENT_FIELDS = ['origin', 'before', 'first', 'after', 'sides']
+MOVEMENT_SCHEMA = {
+    'type': ['object', 'null'],
+    'description': ('Complete replacement using only what the user stated or confirmed. Use unknown for '
+                    'unstated details. Omit movement to keep existing facts. Send null only to clear.'),
+    'properties': {
+        'origin': {'type': 'string', 'enum': ['floor', 'rack', 'in_position', 'other', 'unknown']},
+        'before': {'type': 'string', 'enum': ['none', 'once', 'each_rep', 'unknown'],
+                   'description': 'How often the user picks up or positions the weight before a working rep.'},
+        'first': {'type': 'string', 'enum': ['raise', 'lower', 'unknown'],
+                  'description': 'Weight direction on the first working half, independent of pickup or sensor travel.'},
+        'after': {'type': 'string', 'enum': ['put_away', 'rerack', 'none', 'unknown']},
+        'sides': {'type': 'string', 'enum': ['together', 'blocks', 'alternating', 'one_side', 'unknown'],
+                  'description': 'blocks means one side then the other. one_side means only one side in this set.'},
+        'source': {'type': 'string', 'enum': ['confirmed']},
+        'detail': {'type': 'string', 'maxLength': 160, 'description': 'Optional plain text in the user’s words.'},
+    },
+    'required': MOVEMENT_FIELDS + ['source'], 'additionalProperties': False,
+}
+
 TOOLS = [
     dict(name='start_chat', title='Start a chat: everything a coach needs, in one call',
          description=(
@@ -414,7 +434,8 @@ TOOLS = [
              'included). stick: when the stick was last heard from, its battery and sets that reached the home server '
              'but are not in the sheet yet (stick_status has the rest). times: the time zone. ' + START_KEYS + ' ' +
              HISTORY_WORDS + ' ' + NOTE_ITEM_WORDS + ' Use get_history for trends over weeks and months, get_sets for any other days, '
-             'get_reps for one set rep by rep (tempo, sticking point, tilt and path). ' + STATED_KEYS),
+             'get_reps for one set rep by rep (tempo, sticking point, tilt and path). ' + STATED_KEYS + ' ' +
+             G.MOVEMENT_DEFAULTS + ' ' + G.MOVEMENT_CHAT),
          inputSchema={'type': 'object', 'properties': {}, 'additionalProperties': False},
          annotations={'readOnlyHint': True, 'openWorldHint': False}),
     dict(name='setup_status', title='Check Workout Buddy setup',
@@ -460,7 +481,8 @@ TOOLS = [
          description=(
              'The rep-by-rep rows of one set: ' + REPS_COLUMNS + ', and the set\'s replay link when it has one. '
              'planned_variation and actual_variation give the prescribed and stated variations when known. ' +
-             W(G.said_field('Setup').replace('"Setup"', 'setup')) + ' '
+             W(G.said_field('Setup').replace('"Setup"', 'setup')) + ' ' +
+             G.said_field('Movement').replace('"Movement"', 'movement') + ' '
              'phase_context gives concentric_is (blank for unknown handle direction, up by convention on older '
              'rows without setup), rep_order (eccentric first, '
              'concentric first or blank if unknown) and stick_on when recorded. Rep rows alone cannot confirm the '
@@ -510,7 +532,8 @@ TOOLS = [
              'rows. Check setup_status before planning more than 16 rows on older firmware. The stick shows the next planned set ("Overhead press, '
              '65 lb, set 1 of 2, 5 reps") and labels each recorded set with it, so nobody types afterwards. If any '
              'row breaks a rule NOTHING is written and the answer says which row and why: fix it and send the whole '
-             'day again. The answer says what the stick shows today and from where, and when it last fetched a plan.'),
+             'day again. The answer says what the stick shows today and from where, and when it last fetched a plan. '
+             + G.MOVEMENT_PROMPT),
          inputSchema={'type': 'object', 'properties': {
              'rows': {'type': 'array', 'maxItems': sheet.MAX_PLAN, 'description': 'The whole plan for that day, in order ([] '
                       'removes that day\'s plan: nothing is planned that day).',
@@ -559,13 +582,15 @@ TOOLS = [
              'used is their preference) 10 to 40, 0 = Off, left out = the stick\'s own Limit setting; note up to 300 letters '
              'for the user (a note starting "warm-up" marks a warm-up row), not shown on the stick; at most 64 rows a day and 112 '
              'in all. If any row breaks a rule NOTHING is written and the answer says which row and why. The answer '
-             'says what each day holds and what the stick shows today and from where.'),
+             'says what each day holds and what the stick shows today and from where. ' + G.MOVEMENT_PROMPT),
          inputSchema={'type': 'object', 'properties': {
              'rows': {'type': 'array', 'maxItems': 112, 'description': 'The whole program, every day, in order.',
                       'items': {'type': 'object', 'properties': {
                           'day': {'type': 'string', 'description': 'A weekday ("Monday", "Mon") or a label ("Day A"), '
                                   'up to 20 letters.'},
                           'exercise': {'type': 'string', 'description': 'Name, 1 to 32 plain letters.'},
+                          'variation': {'type': 'string', 'maxLength': G.VARIATION_MAX,
+                                        'description': W(G.said('Plan', 'Variation'))},
                           'weight_lb': {'type': 'number', 'description': 'Pounds on the bar, 0 to 1000.'},
                           'sets': {'type': 'integer', 'minimum': 1, 'maximum': 20},
                           'reps': {'type': 'integer', 'minimum': 1, 'maximum': 50, 'description': 'Reps per set.'},
@@ -628,9 +653,11 @@ TOOLS = [
              'assumption), or gives one for a set with no count yet. Ask for it only where get_sets says "Worth asking '
              'how many", and suggest no number. Give exercise, weight_lb, note, reps or variation together as needed. '
              'To correct this set\'s setup, send only recording and setup. Use the facts the user confirmed for this '
-             'recording. Upcoming sets keep their defaults. The speeds are measurements and cannot be changed here.'),
+             'recording. For expected movement send only recording and movement (null suppresses it for this set). '
+             'Upcoming sets keep their defaults. The speeds are measurements and cannot be changed here.'),
          inputSchema={'type': 'object', 'properties': {
              'recording': {'type': 'string', 'description': 'The set\'s id from get_sets, or its number ("001").'},
+             'movement': MOVEMENT_SCHEMA,
              'setup': {'type': 'object', 'properties': SETUP_PROPERTIES, 'required': ['stick_on'],
                        'additionalProperties': False,
                        'description': 'Correct this set only. Include all known setup facts for this recording.'},
@@ -643,7 +670,7 @@ TOOLS = [
              'reps': {'type': ['integer', 'string'], 'description': 'How many reps the user says they did: a whole number '
                       '0 to 200 ("7"), or runs joined by "+" ("7+7").'}},
              'required': ['recording'], 'additionalProperties': False, 'minProperties': 2,
-             'if': {'required': ['setup']}, 'then': {'maxProperties': 2}},
+             'if': {'anyOf': [{'required': ['setup']}, {'required': ['movement']}]}, 'then': {'maxProperties': 2}},
          annotations={'readOnlyHint': False, 'destructiveHint': True, 'idempotentHint': True, 'openWorldHint': False}),
 
     dict(name='delete_set', title='Delete a set the user says was not a real set',
@@ -683,13 +710,15 @@ TOOLS = [
              W(G.col('Exercises', sheet.CONCENTRIC_IS)['short']) + ' (blank on a handle or moving part means unknown); starts_with: ' +
              W(G.col('Exercises', sheet.STARTS_WITH)['short']) + ' ("" = not stated yet: each set is read from its movement); '
              'stick_moved: one sentence when the stick was moved for an exercise that already had sets (set_exercise '
-             'changes all of these).'),
+             'changes all of these). ' + G.MOVEMENT_DEFAULTS),
          inputSchema={'type': 'object', 'properties': {}, 'additionalProperties': False},
          annotations={'readOnlyHint': True, 'openWorldHint': False}),
     dict(name='set_exercise', title='Change upcoming sets for an exercise',
          description=(
-             'Save what the user says for upcoming sets. To correct one recording use correct_set with setup. '
-             'Give at least one setting. ' + W(G.SETUP_ASK) + ' '
+             'Save what the user says for upcoming sets. For one recording use correct_set with setup or movement. '
+             'Give at least one setting. ' + W(G.SETUP_ASK) + ' ' + G.MOVEMENT_ASK + ' '
+             'Only movement is variation-specific. Other settings apply to the exercise. Returns the saved '
+             'movement record with its description and missing fields, or null after clearing. '
              'one_side_at_a_time: true when the exercise is done ONE SIDE AT A TIME (one leg or one arm, then the other, '
              'in one recording), false for both sides together (the default). ' +
              W(G.col('Exercises', sheet.ONE_SIDE)['use']) + ' '
@@ -703,6 +732,9 @@ TOOLS = [
              'applies when a set is counted again.'),
          inputSchema={'type': 'object', 'properties': {
              'exercise': {'type': 'string', 'description': 'The exercise\'s name as in get_sets or the plan.'},
+             'movement': MOVEMENT_SCHEMA,
+             'variation': {'type': 'string', 'maxLength': G.VARIATION_MAX,
+                           'description': 'Exact variation for movement only. Omitted or empty means unnamed.'},
              'one_side_at_a_time': {'type': 'boolean', 'description': 'true: done one side, then the other, and every '
                                     'count is a count a side; false: both sides together.'},
              'stick_on': SETUP_PROPERTIES['stick_on'],
@@ -711,7 +743,8 @@ TOOLS = [
              'starts_with': {'type': 'string', 'enum': ['eccentric', 'concentric', ''],
                              'description': 'Which half each rep starts with, as the user says; "" clears it '
                                             '(not stated: each set is then read from its movement).'}},
-             'required': ['exercise'], 'additionalProperties': False},
+             'required': ['exercise'], 'additionalProperties': False, 'minProperties': 2,
+             'if': {'required': ['variation']}, 'then': {'required': ['movement']}},
          annotations={'readOnlyHint': False, 'destructiveHint': False, 'idempotentHint': True, 'openWorldHint': False}),
     dict(name='add_note', title='Leave a note for later coaches (with an end)',
          description=(
@@ -788,7 +821,8 @@ INSTRUCTIONS = (
     'get_history for trends over weeks, months or a year (e1RM, the heaviest working set, days trained, mean slowdown, '
     'consistency). Set rows give upward speeds ("Rep speeds (m/s)") and downward times ("Eccentric times (s)", '
     'with "Rep order"). get_reps adds phase context, tempo, downward speed and travel, sticking point, tilt and path. '
-    + W(G.FACTS_ASK) + ' ' + NOTES_RULES + ' ' + HEALTH_WORDS + ' You are their coach: read what they did (get_sets, get_reps), their '
+    + W(G.FACTS_ASK) + ' ' + G.MOVEMENT_ASK + ' ' + G.MOVEMENT_CHAT + G.MOVEMENT_PROMPT + ' ' + NOTES_RULES + ' ' + HEALTH_WORDS +
+    ' You are their coach: read what they did (get_sets, get_reps), their '
     'profile (get_profile), the PROGRAM (get_program) and what the stick shows today (get_plan). The program is the '
     'schedule and its rules: which days, which exercises, sets and reps, the slowdown mark, the weight each exercise '
     'stands at now and a rule for how that weight moves ("progression"); it is never shown on the stick. A plan is one '
@@ -960,6 +994,7 @@ def t_get_reps(a):
             r.setdefault(h, '')
     info = sheet.replay_info(rec)
     setup = HIST.TD.recorded_setup(head)
+    out['movement'] = _recorded_movement(head)
     if setup:
         out['setup'] = setup
     out['phase_context'] = phase_context(info, head.get('Exercise'), head, setup)
@@ -1202,11 +1237,10 @@ def t_set_plan(a):
             out['note_undated'] = 'Today a plan written for today is shown; the undated rows apply on days with none.'
     out['when_the_stick_sees_it'] = PLAN_WHEN
     out.update(plan_fetch_info())
-    out.update(facts_to_state(out_rows))
-    return out, n
+    return _planning_result(out, out_rows), n
 
 
-PROGRAM_KEYS = (PLAN_KEYS - {'variation'}) | {'day', 'progression'}
+PROGRAM_KEYS = PLAN_KEYS | {'day', 'progression'}
 PROGRAM_MAX = 112
 
 
@@ -1220,7 +1254,8 @@ def program_view(p):
         by_day.append({'day': lab, 'used': ('what each %s\'s plan is written from (never shown on the stick by '
                                             'itself)' % lab) if wd is not None else
                        'a label, not a weekday: make it a day\'s plan with set_plan when it is wanted',
-                       'rows_as_checked': [stick_item(i) for i in items],
+                       'rows_as_checked': [dict(stick_item(i), variation=i['variation']) if 'variation' in i
+                                           else stick_item(i) for i in items],
                        'left_out': ['Program ' + b for b in bad]})
     for rn, r in sorted([x for g in p['program_days'] for x in g[2]] + p['program_no_day']):
         c = lambda k: sheet._cell(r, ci[k])  # noqa: E731
@@ -1240,6 +1275,8 @@ def program_view(p):
         ni = next((i for i, h in enumerate(gh) if str(h).strip().lower() == 'note'), None)
         if ni is not None and sheet._cell(r, ni):
             row['note'] = sheet._cell(r, ni)
+        if c('variation'):
+            row['variation'] = c('variation')
         if c('prog'):
             row['progression'] = c('prog')
         rows.append(row)
@@ -1288,8 +1325,7 @@ def t_set_program(a):
                              'never shown on the stick.')
     out['when_the_stick_sees_it'] = PLAN_WHEN
     out.update(plan_fetch_info())
-    out.update(facts_to_state(out_rows))
-    return out, n
+    return _planning_result(out, out_rows), n
 
 
 def profile_answer(view, words=False):
@@ -1366,23 +1402,53 @@ def t_set_profile(a):
             'changed': r['changed'], 'note': note}, r['paragraphs'] if r['written'] else 0
 
 
+def _confirmed(record):
+    """Proposals never supply saved facts, even for an otherwise complete variation."""
+    if record and (record.get('movement') or {}).get('source') == 'confirmed':
+        return record
+    return None
+
+
+def _movement_defaults():
+    return [record for record in HIST.TD.movement_defaults() if _confirmed(record)]
+
+
+def _recorded_movement(row):
+    return _confirmed(HIST.TD.recorded_movement(row))
+
+
+def _movement_input(value):
+    if value is not None and (not isinstance(value, dict) or value.get('source') != 'confirmed'):
+        raise Refused('Only save movement the user stated or confirmed. Leave proposals in chat.')
+    try:
+        return HIST.TD.validate_movement(value)
+    except ValueError as e:
+        raise Refused(str(e)) from None
+
+
 def t_correct_set(a):
-    if 'setup' in a:
-        if set(a) - {'recording', 'setup'}:
-            raise Refused('Correct setup separately. Send only recording and setup.')
-        setup = a['setup']
-        if not isinstance(setup, dict) or 'stick_on' not in setup or set(setup) - SETUP_PROPERTIES.keys():
-            raise Refused('Give setup with stick_on and optionally machine, concentric_is and starts_with.')
+    if 'setup' in a or 'movement' in a:
+        field = 'setup' if 'setup' in a else 'movement'
+        if set(a) - {'recording', field}:
+            raise Refused('Correct %s separately. Send only recording and %s.' % (field, field))
+        if field == 'setup':
+            value = a['setup']
+            if not isinstance(value, dict) or 'stick_on' not in value or set(value) - SETUP_PROPERTIES.keys():
+                raise Refused('Give setup with stick_on and optionally machine, concentric_is and starts_with.')
+            correct = HIST.TD.correct_setup
+        else:
+            value = _movement_input(a['movement'])
+            correct = HIST.TD.correct_movement
         sets = sheet_rows_or_none('Sets')
         rec = find_recording(sets, a.get('recording'))
         if rec is None:
-            raise deleted_refusal(a.get('recording')) or Refused('Setup needs a recorded set listed in get_sets.')
+            raise deleted_refusal(a.get('recording')) or Refused('%s needs a recorded set listed in get_sets.' % field.title())
         row = next(r for r in sets if r.get('Recording') == rec)
         try:
-            saved = HIST.TD.correct_setup(row, setup)
+            saved = correct(row, value)
         except ValueError as e:
             raise Refused(str(e)) from None
-        return {'recording': rec, 'setup': saved, 'note': 'Corrected this set only. Upcoming sets are unchanged.'}, 1
+        return {'recording': rec, field: saved, 'note': 'Corrected this set only. Upcoming sets are unchanged.'}, 1
     ex = check_name(a['exercise']) if a.get('exercise') is not None else None
     wt = check_weight(a['weight_lb'], 'weight_lb') if a.get('weight_lb') is not None else None
     note = check_note(a['note']) if a.get('note') is not None else None
@@ -1399,7 +1465,7 @@ def t_correct_set(a):
         reps = '+'.join(map(str, runs)) if len(runs) > 1 else n
     edit_sheet = any(v is not None for v in (ex, wt, note, reps))
     if not edit_sheet and variation is None:
-        raise Refused('Give at least one of exercise, weight_lb, note, reps, variation, or send setup alone.')
+        raise Refused('Give at least one of exercise, weight_lb, note, reps, variation, or send setup or movement alone.')
     sets = sheet_rows_or_none('Sets')
     rec = find_recording(sets, a.get('recording'))
     if rec is None:
@@ -1440,6 +1506,7 @@ def t_correct_set(a):
            'set_now': {k: now.get(k) for k in ('Date', 'Time', 'Exercise', 'Weight (lb)', 'Reps', 'Note', 'Actual reps',
                                                'Counted by')}}
     _with_variations(out['set_now'], now)
+    out['set_now']['Movement'] = _recorded_movement(now)
     if variation is not None:
         out['actual_variation'] = variation
     if reps is not None:
@@ -1527,17 +1594,18 @@ def t_get_exercises(a):
             e['stick_moved'] = moved
     if rows:
         out['plates_lb'] = rows[0].get('Plates (lb)', '')
-    if not rows:
+    out['movement_defaults'] = _movement_defaults()
+    if not rows and not out['movement_defaults']:
         out['note'] = ('No exercise yet: one appears with its first recorded set, in a plan or the program, or with a '
                        'count the user gives.')
-    elif not sheet.netloop_status()['ok']:
+    elif rows and not sheet.netloop_status()['ok']:
         out['state_note'] = 'The learning\'s state could not be read just now, so every state is blank.'
     return out, len(rows)
 
 
 def t_set_exercise(a):
-
-
+    """Update exercise-wide facts and, independently, the movement for one variation.
+    Only exercise-wide facts are mirrored to the Exercises tab."""
     import today
     ex = check_name(a.get('exercise', ''))
     on = a.get('one_side_at_a_time')
@@ -1552,14 +1620,29 @@ def t_set_exercise(a):
         if v is not None and v not in ok:
             raise Refused('%s must be one of %s.' % (k, ', '.join('"%s"' % x for x in ok)))
     change_setup = any(v is not None for v in (stick_on, machine, conc, starts))
-    if on is None and not change_setup:
-        raise Refused('Give at least one of one_side_at_a_time, stick_on, machine, concentric_is, starts_with.')
+    change_movement = 'movement' in a
+    if 'variation' in a and not change_movement:
+        raise Refused('Give variation only with movement. Other settings apply to the whole exercise.')
+    if change_movement:
+        if not isinstance(a['exercise'], str) or not sheet.ex_key(ex):
+            raise Refused('Give an exercise name for this movement.')
+        if set(a) - SETUP_PROPERTIES.keys() - {'exercise', 'variation', 'movement', 'one_side_at_a_time'}:
+            raise Refused('Check the set_exercise field names before saving movement.')
+        try:
+            variation = sheet.variation_text(a.get('variation', ''))
+        except ValueError as e:
+            raise Refused(str(e)) from None
+        movement = _movement_input(a['movement'])
+    elif on is None and not change_setup:
+        raise Refused('Give at least one of one_side_at_a_time, stick_on, machine, concentric_is, starts_with, movement.')
     sets = [r for r in sheet_rows_or_none('Sets') if sheet.ex_key(r.get('Exercise')) == sheet.ex_key(ex)]
     try:
         if change_setup:
             today.set_facts(ex, on=stick_on, machine=machine, concentric=conc, starts=starts, has_sets=bool(sets))
         if on is not None:
             today.set_sides(ex, on)
+        if change_movement:
+            saved = today.set_movement(ex, variation, movement)
     except ValueError as e:
         raise Refused('Not saved: %s.' % e)
     fx = today.facts(ex)
@@ -1568,6 +1651,8 @@ def t_set_exercise(a):
            'stick_on': fx['stick_on'] or 'not stated',
            'concentric_is': fx['concentric'] if fx['concentric_stated'] else unstated,
            'starts_with': fx['starts'] or 'not stated', 'sets_in_sheet': len(sets)}
+    if change_movement:
+        out.update(variation=variation, movement=saved)
     if fx.get('machine'):
         out['machine'] = fx['machine']
     moved = today.on_change_words(ex)
@@ -1575,12 +1660,13 @@ def t_set_exercise(a):
         out['stick_moved'] = moved
     if fx['concentric'] == 'down':
         out['concentric_down'] = W(G.DOWN_WORDS)
-    try:
-        with sheet.Locked():
-            sheet.write_exercises()
-        out['exercises_tab'] = 'written'
-    except sheet.SheetError as e:
-        out['exercises_tab'] = 'not written now (%s); the setting is saved and is written with the next change' % e
+    if change_setup or on is not None:
+        try:
+            with sheet.Locked():
+                sheet.write_exercises()
+            out['exercises_tab'] = 'written'
+        except sheet.SheetError as e:
+            out['exercises_tab'] = 'not written now (%s); the setting is saved and is written with the next change' % e
     if not sets:
         out['note'] = ('No set of that name is in the sheet yet: check the name is spelled as in the plan, or it applies '
                        'from its first set.')
@@ -1613,24 +1699,135 @@ def stated(name, on=None):
     return out
 
 
+def _missing_movement(defaults, name, variation):
+    saved = defaults.get((sheet.ex_key(name), variation))
+    fields = saved['missing'] if saved else MOVEMENT_FIELDS
+    if fields:
+        return dict(exercise=name, variation=variation, missing=fields)
+
+
+_MOVEMENT_QUESTIONS = {
+    'first': 'On the first working rep, do you raise or lower the weight first?',
+    'before': 'Do you move the weight into position once, before each rep, or start ready?',
+    'sides': 'Do both sides work together, in blocks, on alternating reps, or in separate sets?',
+    'origin': 'Where does the weight start before the set?',
+    'after': 'What do you do with the weight after the last rep?',
+}
+
+
+def _chat_movement(plan, days, names, records):
+    """Use the same plan, log and defaults as the rest of this reply. No extra sheet reads."""
+    defaults = {(sheet.ex_key(v['exercise']), v['variation']): v for v in records}
+    seen, active, gaps = set(), set(), []
+
+    def consider(name, variation, source):
+        key = sheet.ex_key(name)
+        if not key or (key, variation) in seen:
+            return
+        seen.add((key, variation))
+        active.add(key)
+        gap = _missing_movement(defaults, name, variation)
+        if gap:
+            # Unanswered descriptions first, then details that affect working reps.
+            priority = 0 if (key, variation) not in defaults else (
+                1 if any(f in gap['missing'] for f in ('first', 'before', 'sides')) else 2)
+            gaps.append((priority, dict(gap, source=source)))
+
+    def rows(tab, numbered, source):
+        items, _ = sheet._check_numbered(plan['tabs'][tab]['headers'], numbered)
+        for item in items:
+            consider(item['exercise'], item.get('variation', ''), source)
+
+    for item in plan['items']:
+        consider(item['exercise'], item.get('variation', ''), 'today')
+    for date, numbered in sorted(plan['plan_dated'].items()):
+        if date > plan['day']:
+            rows('Plan', numbered, date)
+    rows('Plan', plan['plan_undated'], 'undated')
+    for _, _, numbered in plan['program_days']:
+        rows('Program', numbered, 'program')
+    for day in reversed(days.days[-3:]):
+        for item in days.by_day[day]:
+            variation = item.get('actual_variation') or item.get('planned_variation') or ''
+            consider(item['exercise'], variation, 'recent')
+    for rec in records:
+        consider(rec['exercise'], rec['variation'], 'saved')
+    # An exercise can be set up before its first plan. Once another workout
+    # day has passed, leave unused placement tests and retired names alone.
+    since = datetime.datetime.combine(days.days[-1], datetime.time()).timestamp() if days.days else 0
+    for key, entry in HIST.TD.settings()['exercises'].items():
+        if key in active or key in names or not entry.get('name'):
+            continue
+        if not any(entry.get(field) for field in ('on', 'starts', 'sides', 'concentric')):
+            continue
+        if any(isinstance(entry.get(k), (int, float)) and entry[k] >= since
+               for k in ('at', 'starts_at', 'sides_at', 'concentric_at')):
+            consider(entry['name'], '', 'setup')
+    if not gaps:
+        return {}
+    gaps.sort(key=lambda pair: pair[0])  # keep plan order within each priority
+    top = gaps[0][1]
+    question = next(text for field, text in _MOVEMENT_QUESTIONS.items() if field in top['missing'])
+    result = dict(movement_to_state=[g for _, g in gaps[:5]], movement_question=question)
+    if len(gaps) > 5:
+        result['movement_more'] = len(gaps) - 5
+    return result
+
+
+def _planning_result(out, rows):
+    """Put one actionable question before the long plan, keeping readback warnings visible."""
+    facts = facts_to_state(rows)
+    gaps = facts.get('movement_to_state', [])
+    if not gaps:
+        return {**out, **facts}
+    # A new variation outranks incidental gaps on existing lifts. Preserve the
+    # full list in plan order for clients that already consume it.
+    def rank(gap):
+        fields = gap['missing']
+        if fields == MOVEMENT_FIELDS:
+            return 0
+        return 1 if any(k in fields for k in ('first', 'before', 'sides')) else 2
+
+    gap = min(gaps, key=rank)
+    if rank(gap) == 2:
+        return {**out, **facts}
+    field = next(f for f in _MOVEMENT_QUESTIONS if f in gap['missing'])
+    target = dict(exercise=gap['exercise'], variation=gap['variation'], field=field)
+    return dict(movement_question=_MOVEMENT_QUESTIONS[field], movement_target=target,
+                movement_action='Ask this once before ending your reply unless answered or skipped. '
+                                'The workout can proceed. Save only confirmed details with set_exercise.',
+                **out, **facts)
+
+
 def facts_to_state(rows):
-    """For set_plan and set_program: the exercises of `rows` new to the log with nothing stated about them, and the
-    words that ask the coach to state the facts (guide.FACTS_ASK); {} when there is none."""
+    """Placement is per exercise. Missing movement details follow each distinct variation, even after a set."""
     import today
-    new = []
+    exercises, missing, checked = {}, [], set()
+    defaults = {(sheet.ex_key(v['exercise']), v['variation']): v for v in _movement_defaults()}
     for r in rows:
         n = str(r.get('Exercise') or '').strip()
-        if n and n not in new and today.stick_on(n) is None and not today._has_sets(n):
-            new.append(n)
+        variation = r.get('Variation', '')
+        key = (sheet.ex_key(n), variation)
+        if not n or key in checked:
+            continue
+        checked.add(key)
+        exercises.setdefault(key[0], n)
+        gap = _missing_movement(defaults, n, variation)
+        if gap:
+            missing.append(gap)
+    new = [n for n in exercises.values() if today.stick_on(n) is None and not today._has_sets(n)]
     if new:                         # a set of it in the sheet: not new (one read, only when there is a candidate)
         try:
             seen = {sheet.ex_key(r.get('Exercise')) for r in sheet_rows_or_none('Sets')}
         except sheet.SheetError:
             seen = set()
         new = [n for n in new if sheet.ex_key(n) not in seen]
-    if not new:
-        return {}
-    return {'facts_to_state': W(G.FACTS_ASK) + ' New exercises with no placement yet include ' + ', '.join(new) + '.'}
+    out = {}
+    if new:
+        out['facts_to_state'] = W(G.FACTS_ASK) + ' New exercises with no placement yet include ' + ', '.join(new) + '.'
+    if missing:
+        out.update(movement_to_state=missing, movement_guidance=G.MOVEMENT_ASK)
+    return out
 
 
 def _newest_recording():
@@ -1815,6 +2012,7 @@ def with_times(row, tm, reps_of):
     row.pop('Setup', None)  # Only a recording can supply these facts.
     if setup:
         row['Setup'] = setup
+    row['Movement'] = _recorded_movement(row)
     row['Rep order'] = phase_context(sheet.replay_info(rec), row.get('Exercise'), row, setup)['rep_order']
     _with_variations(row, row)
     row['Start'] = t.get('start', '')
@@ -1833,6 +2031,7 @@ def compact(row, ps, tm, reps_of, warm):
     rec = ps['rec']
     t = tm.get(rec) or {}
     c = {'rec': rec, 'start': t['start'][11:19] if t.get('start') else str(row.get('Time') or '')}
+    c['movement'] = _recorded_movement(row)
     for k in ('planned_variation', 'actual_variation', 'setup'):
         if ps.get(k):
             c[k] = ps[k]
@@ -2091,6 +2290,8 @@ def t_start_chat(a):
             e['history'] = HIST.small_history(days, k)
         exs.append(e)
     out['exercises'] = exs
+    out['movement_defaults'] = _movement_defaults()
+    out.update(_chat_movement(p, days, names, out['movement_defaults']))
     sn = _speeds_sentence(first_shown)
     if sn:
         out['speeds_note'] = sn

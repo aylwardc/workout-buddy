@@ -135,7 +135,14 @@ def settings():
 def _save_settings(fn):
     p = os.path.join(TODAY_DIR, 'settings.json')
     with _Lock():
-        s = _read(p, {})
+        # A missing settings file is normal on first use. Never replace an unreadable history with defaults.
+        try:
+            with open(p) as f:
+                s = json.load(f)
+        except FileNotFoundError:
+            s = {}
+        if not isinstance(s, dict):
+            raise ValueError('The saved settings could not be read.')
         result = fn(s)
         _write(p, s)
         return result
@@ -872,14 +879,164 @@ def _exact_item(items, plan_id, lb, exercise):
     return it
 
 
-def _prescription(plans, lb, exercise):
+def _plan_variation(plans, lb, exercise):
     """A plan id can recur after a note edit. Conflicting versions give no prescription."""
     found = set()
     for p in plans:
         it = _exact_item(p.get('items') or [], p.get('id'), lb, exercise)
         if it:
             found.add(it.get('variation') or '')
-    return found.pop() if len(found) == 1 else ''
+    # An unnamed variation is a real scope. An ambiguous join has no scope.
+    return found.pop() if len(found) == 1 else None
+
+
+# Movement describes what the lifter intends. It never supplies phase times, counts or sensor axes.
+_MOVEMENT = {
+    'origin': {'floor': 'Start on the floor.', 'rack': 'Start on the rack.', 'in_position': 'Start in position.',
+               'other': 'Start elsewhere.'},
+    'before': {'none': 'No separate pickup.', 'once': 'Move into position once before rep one.',
+               'each_rep': 'Repeat the setup for each rep.'},
+    'first': {'raise': 'Raise the weight first on each rep.', 'lower': 'Lower the weight first on each rep.'},
+    'after': {'put_away': 'Put it away after the last rep.', 'rerack': 'Return it to the rack after the last rep.',
+              'none': 'No separate finishing move.'},
+    'sides': {'together': 'Both sides together.', 'blocks': 'One side, then the other.',
+              'alternating': 'Alternate sides each rep.', 'one_side': 'Record each side separately.'},
+}
+
+
+def validate_movement(movement):
+    """Accept only complete confirmed objects. Explicit null clears, omitted fields never cause a write."""
+    if movement is None:
+        return None
+    if (not isinstance(movement, dict) or movement.get('source') != 'confirmed'
+            or set(movement) - _MOVEMENT.keys() - {'source', 'detail'}):
+        raise ValueError('Save only a movement description confirmed by the lifter.')
+    for field, options in _MOVEMENT.items():
+        v = movement.get(field)
+        if not isinstance(v, str) or (v != 'unknown' and v not in options):
+            raise ValueError('Check the movement field ' + field + '. Use unknown for unstated details.')
+    detail = movement.get('detail', '')
+    if not isinstance(detail, str) or not detail.isprintable() or len(detail) > 160:
+        raise ValueError('Movement detail must be one line of up to 160 characters.')
+    result = dict(movement)
+    if detail.strip():
+        result['detail'] = detail.strip()
+    else:
+        result.pop('detail', None)
+        if all(result[k] == 'unknown' for k in _MOVEMENT):
+            raise ValueError('Give at least one movement detail or skip setup.')
+    return result
+
+
+def _movement_record(ex, variation, movement):
+    words = [choices[movement[k]] for k, choices in _MOVEMENT.items() if movement[k] in choices]
+    if movement.get('detail'):
+        words.append(movement['detail'])
+    return dict(exercise=ex, variation=variation, movement=movement, at=int(time.time()),
+                description=' '.join(words), missing=[k for k in _MOVEMENT if movement[k] == 'unknown'])
+
+
+def _movement_history():
+    return _read(os.path.join(TODAY_DIR, 'settings.json'), {}).get('movement_history', {})
+
+
+def movement_defaults():
+    """Only active descriptions in this account. Do not send old versions to the page or coach."""
+    return [versions[-1]['record'] for scopes in _movement_history().values()
+            for versions in scopes.values() if versions and versions[-1]['record']]
+
+
+def movement_for(exercise, variation=''):
+    versions = _movement_history().get(key(exercise), {}).get(sheet.variation_text(variation))
+    return versions[-1]['record'] if versions else None
+
+
+def set_movement(exercise, variation, movement):
+    ex = clean_name(exercise) if isinstance(exercise, str) else ''
+    if not key(ex):
+        raise ValueError('Choose an exercise.')
+    variation = sheet.variation_text(variation)
+    movement = validate_movement(movement)
+
+    def save(settings):
+        versions = settings.setdefault('movement_history', {}).setdefault(key(ex), {}).setdefault(variation, [])
+        previous = versions[-1]['record'] if versions else None
+        if (previous or {}).get('movement') == movement:
+            return previous
+        record = _movement_record(ex, variation, movement) if movement else None
+        at = record['at'] if record else int(time.time())
+        if versions and versions[-1]['at'] > at:
+            raise ValueError('Check the server clock before changing the movement.')
+        versions.append(dict(at=at, record=record))
+        return record
+    return _save_settings(save)
+
+
+def _movement_at(ex, variation, start, plans, lb):
+    # Device clocks have one-second resolution. A same-second edit cannot be ordered safely.
+    if variation is None or type(start) is not int or not 0 < start <= time.time():
+        return None
+    if not any(type(p.get('given_at')) is int and 0 < p['given_at'] <= start
+               and _exact_item(p.get('items') or [], p.get('id'), lb, ex) for p in plans):
+        return None
+    versions = _movement_history().get(key(ex), {}).get(variation, [])
+    for version in reversed(versions):
+        if version['at'] <= start:
+            return version['record'] if version['at'] < start else None
+
+
+def recorded_movement(row, kept=None):
+    """Read only the original snapshot or a correction for this recording and variation."""
+    rec, ex = row.get('Recording'), row.get('Exercise')
+    if not rec or not sheet.REC_RE.fullmatch(rec) or not key(ex):
+        return None
+    if kept is None:
+        day = _rec_day(rec) or row.get('Date') or ''
+        if not re.fullmatch(r'\d{4}-\d{2}-\d{2}', str(day)):
+            return None
+        kept = (_day(day).get('sets') or {}).get(rec) or {}
+    if (kept.get('row') or {}).get('Recording') != rec:
+        return None
+    edits = kept.get('movement_edits') or []
+    record = edits[-1]['record'] if edits else kept.get('movement')
+    if not record or key(record['exercise']) != key(ex):
+        return None
+    facts = variations(rec, ex, kept)
+    if record['variation'] != facts.get('actual_variation', facts.get('planned_variation', '')):
+        return None
+    return record
+
+
+def correct_movement(row, movement):
+    """Recheck identity under the same locks as a setup correction. Never remeasure a set here."""
+    from history import set_day
+    movement = validate_movement(movement)
+    rec, ex = row.get('Recording') or '', row.get('Exercise') or ''
+    if not sheet.REC_RE.fullmatch(rec) or not key(ex):
+        raise ValueError('Choose a recorded exercise.')
+    with sheet.Locked():
+        hits = [v for v in sheet.read_sets() if v.get('Recording') == rec]
+        if len(hits) != 1 or sheet.is_deleted(rec) or key(hits[0].get('Exercise')) != key(ex):
+            raise ValueError('This set has changed or is no longer available. Refresh the page.')
+        day = set_day(hits[0])
+        if not day or (row.get('Date') and set_day(row) != day):
+            raise ValueError('Check the recording date.')
+        iso = day.isoformat()
+        with _Lock():
+            d = _day(iso)
+            kept = d['sets'].get(rec)
+            if (d.get('day') != iso or not kept or kept.get('row', {}).get('Recording') != rec
+                    or key(kept['row'].get('Exercise')) != key(ex)):
+                raise ValueError('No matching saved record for this set.')
+            facts = variations(rec, ex, kept)
+            variation = facts.get('actual_variation', facts.get('planned_variation', ''))
+            previous = recorded_movement(row, kept)
+            if (previous or {}).get('movement') == movement:
+                return previous
+            record = _movement_record(ex, variation, movement) if movement else None
+            kept.setdefault('movement_edits', []).append(dict(at=int(time.time()), record=record))
+            _write(day_path(iso), d)
+            return record
 
 
 def variations(rec, exercise, kept):
@@ -958,7 +1115,10 @@ def record_set(srow, rrows, arrival=None):
                 lb = kept.get('plan_label') or file_label(rec)
                 if lb and lb.get('from_plan'):
                     kept['plan_label'] = lb
-                    variation = _prescription(d['plans'], lb, ex)
+                    variation = _plan_variation(d['plans'], lb, ex)
+                    movement = _movement_at(ex, variation, kept.pop('movement_start', None), d['plans'], lb)
+                    if movement:
+                        kept['movement'] = movement
                     if variation:
                         kept['planned_variation'] = variation
             elif 'setup' not in kept and (kept.get('row') or {}).get('Exercise', ex) != ex:
@@ -1183,8 +1343,10 @@ def row_set(rec, row, lb=None, lab=None, s=None, kept=None):
     elif ask:
         why.append('no count was given and the plan gave none')
     setup = recorded_setup(dict(row, Recording=rec), kept)
+    movement = recorded_movement(dict(row, Recording=rec), kept)
     return dict(
         **({'setup': setup} if setup else {}),
+        movement=movement,
         rec=rec, time=str(row.get('Time') or ''), exercise=str(row.get('Exercise') or ''),
         weight=_f(row.get('Weight (lb)')), reps=reps, partials=_f(row.get('Partial reps')) or 0,
         actual=actual, runs=runs if runs and len(runs) > 1 else None, done_reps=n if n is not None else reps,
@@ -1477,6 +1639,7 @@ def day_model(day=None, today=None):
             order.append((k, s['exercise'] or 'No exercise name'))
     exs = []
     loads = {}
+    defaults = {(key(v['exercise']), v['variation']): v for v in movement_defaults()}
     with_sets = keys_with_sets(summ) if order else set()
     for k, name in order:
         mine = [x for x in slots if x['key'] == k]
@@ -1498,6 +1661,12 @@ def day_model(day=None, today=None):
                              limit=None, note='', done=s))
         done = [(r['done'], r['kind'] == 'warm') for r in rows if r['done']]
         for r in rows:
+            variation = r.get('variation') or ''
+            if r['kind'] == 'extra' and r['done']:
+                variation = r['done'].get('actual_variation') or r['done'].get('planned_variation') or ''
+                if variation:
+                    r['variation'] = variation
+            r['movement'] = defaults.get((k, variation))
             w = r['done']['weight'] if r['done'] and r['done']['weight'] is not None else r['weight']
             lk = '%s|%s' % (on, '' if w is None else _g(w))
             if lk not in loads:
@@ -1508,9 +1677,12 @@ def day_model(day=None, today=None):
 
         has = bool(alls) or k in with_sets
         asked = bool(entry.get('asked'))
+        # A coach can finish setup before the lifter first opens Today.
+        ready = bool(pl and (on not in DOWN_MOUNTS or fx['concentric_stated'])
+                     and all(r.get('movement') and r['movement']['movement']['first'] != 'unknown' for r in rows))
         ent = dict(name=name, key=k, on=on, on_why=on_why, placement=pl, rows=rows, sides=bool(entry.get('sides')),
                    concentric=fx['concentric'], concentric_stated=fx['concentric_stated'], starts=fx['starts'],
-                   has_sets=has, asked=asked, ask_facts=not has and not asked,
+                   has_sets=has, asked=asked, ask_facts=not has and not asked and not ready,
                    planned_work=n_work, planned_warm=n_warm, done=len(done),
                    epley=epley_floor(done, on))
         ent['facts_line'] = today_page.facts_line(ent)

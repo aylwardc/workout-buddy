@@ -25,6 +25,20 @@ The coach can write a weekly program and send today’s plan to the stick with m
 
 I also trained a neural net on my workouts to count reps on the stick. The [training pipeline](learning/README.md) is included here. On-device neural counting and the custom screens below are experiments in my private build.
 
+## Tell the coach where a rep starts
+
+If I lift the bar to my shoulders once before a press, that pickup is setup. If I start
+the press at shoulder height, there is no pickup. I can save both variations in Today
+or tell my coach through MCP. I can also describe a side change or the final set-down.
+
+When a plan or weekly program needs a key detail, the tool returns one suggested
+question first. I can answer or skip it and keep training. The coach should save
+only confirmed answers. I can correct a single recording without changing future
+workouts. These descriptions give the coach context. They do not change the count
+or prove where a rep began.
+
+See the [server upgrade notes](deploy/README.md#upgrading-for-movement-setup) for v0.2.0.
+
 ## Letting the coach design the screen
 
 I gave two models the same squat workout and let them generate the interface on the fly. These are simulated displays during the same rest interval.

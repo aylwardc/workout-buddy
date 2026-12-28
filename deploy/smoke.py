@@ -65,6 +65,15 @@ def recording(google, fake_google, coach, tid, origin, code, signed):
     assert not error and name in recent and 'said' in recent
     reps, error = coach.run_coach(tid, 'get_reps', {'recording': name}, by='Demo')
     assert not error and name in reps
+    correction = dict(origin='rack', before='none', first='raise', after='rerack',
+                      sides='together', source='confirmed')
+    _, error = coach.run_coach(tid, 'correct_set', dict(recording=name, movement=correction), by='Demo')
+    assert not error
+    reps, error = coach.run_coach(tid, 'get_reps', {'recording': name}, by='Demo')
+    assert not error and json.loads(reps)['movement']['movement'] == correction
+    recent, error = coach.run_coach(tid, 'start_chat', {}, by='Demo')
+    assert not error and json.loads(recent)['movement_defaults'][0]['movement']['origin'] == 'floor'
+    print('PASS recording correction preserves the future default')
     assert name not in str(google.shown('bravo'))
     return path
 
@@ -202,11 +211,24 @@ def exercise():
             stick = pair()
             # Exercise the connector -> runner -> Sheets API and the stick's fresh plan job.
             for tid, name in ((a, 'Demo press'), (b, 'Example press')):
-                _, error = C.run_coach(tid, 'set_plan', {'rows': [
+                text, error = C.run_coach(tid, 'set_plan', {'rows': [
                     dict(exercise=name, weight_lb=50, sets=2, reps=5, limit_pct=20)]}, by='Demo')
                 assert not error, 'coach write failed'
+                saved = json.loads(text)
+                assert next(iter(saved)) == 'movement_question'
+                assert saved['movement_target'] == dict(exercise=name, variation='', field='first')
                 rc, out, _ = R.run(tid, 'stick-plan', ['--via', 'public', '--fresh'])
                 assert rc == 0 and name in out
+            setup = dict(origin='floor', before='once', first='raise', after='put_away',
+                         sides='together', source='confirmed')
+            text, error = C.run_coach(a, 'set_exercise', dict(exercise='Demo press', movement=setup), by='Demo')
+            assert not error and json.loads(text)['movement']['movement'] == setup
+            text, error = C.run_coach(a, 'set_plan', {'rows': [
+                dict(exercise='Demo press', weight_lb=50, sets=2, reps=5, limit_pct=20)]}, by='Demo')
+            assert not error and 'movement_question' not in json.loads(text)
+            text, error = C.run_coach(b, 'get_exercises', {}, by='Demo')
+            assert not error and not json.loads(text)['movement_defaults']
+            print('PASS plan question, confirmed default and separate accounts')
             assert 'Demo press' in str(google.shown('alpha')['Plan'])
             assert 'Demo press' not in str(google.shown('bravo')['Plan'])
             plan = signed('/stick/lift/plan?rows=64&fresh=1')

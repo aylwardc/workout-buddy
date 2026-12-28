@@ -272,7 +272,7 @@ TESTER = None
 TESTER_GET = ('/', '/today', '/today/data.json', '/today/history.json', '/replay', '/replay/', '/replay/heights',
               '/workout-buddy-process.html')
 TESTER_WRITES = ('/today/answer', '/today/placement', '/today/bar', '/today/sides', '/today/end-note', '/today/facts',
-                 '/today/delete', '/today/restore', '/today/set-setup')
+                 '/today/delete', '/today/restore', '/today/set-setup', '/today/movement')
 TESTER_MAX_POST = 16 * 1024
 
 
@@ -622,6 +622,22 @@ def w_facts(b):
     return 'facts saved: concentric %s, starts %s' % (direction, fx['starts'] or 'from the movement')
 
 
+def w_movement(b):
+    """One explicit scope. Do not let a missing or stale recording become a default change."""
+    if 'recording' in b:
+        if set(b) != {'day', 'recording', 'exercise', 'movement'} or not all(
+                isinstance(b[k], str) for k in ('day', 'recording', 'exercise')):
+            raise ValueError('Choose one set and describe its movement.')
+        if not any(s['rec'] == b['recording'] and s['exercise'] == b['exercise'] for s in today.sets_of(b['day'])):
+            raise ValueError('That set is no longer on this day. Refresh the page.')
+        today.correct_movement(dict(Recording=b['recording'], Exercise=b['exercise'], Date=b['day']), b['movement'])
+        return 'movement corrected for one recording'
+    if set(b) - {'day'} != {'exercise', 'variation', 'movement'}:
+        raise ValueError('Choose an exercise and variation for upcoming sets.')
+    today.set_movement(b['exercise'], b['variation'], b['movement'])
+    return 'movement saved for upcoming sets'
+
+
 def w_set_setup(b):
     """An explicit edit to a single visible recording, independent of upcoming defaults."""
     if set(b) != {'day', 'recording', 'exercise', 'setup'} or not all(
@@ -782,7 +798,7 @@ def profile_refresh_file():
 
 EXERCISE_WRITES = ('/today/placement', '/today/bar', '/today/sides', '/today/facts')
 WRITES = {'/today/answer': w_answer, '/today/placement': w_placement, '/today/bar': w_bar, '/today/sides': w_sides,
-          '/today/set-setup': w_set_setup,
+          '/today/set-setup': w_set_setup, '/today/movement': w_movement,
           '/today/end-note': w_end_note, '/today/facts': w_facts,
           '/today/delete': w_delete, '/today/restore': w_restore}
 

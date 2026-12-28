@@ -79,7 +79,9 @@ WORDS = {
               'reps?" on a row: that set has no count yet, or the movement does not show the plan\'s count clearly.'),
         do=('Tap "How many reps?" when it shows and answer: a count you give is the set\'s count, and it also teaches '
             'the counting that is being built. Open the '
-            'replay of any set that looks different from the rest.')),
+            'replay of any set that looks different from the rest. Describe the movement under Future sets to help '
+            'your coach understand that variation. Use Movement on a completed set to change only that recording. '
+            'You can record without answering. These descriptions leave counts and speeds unchanged.')),
     'epley': dict(
         title='Estimated max, from reps and weight',
         sub='A floor from your heaviest working set, by the Epley formula.',
@@ -215,6 +217,15 @@ h2 .cnt{font-size:13px;font-weight:500;color:var(--ink2);margin-left:8px;white-s
 .machine,.fixrow label{display:block;font-size:13px;margin:10px 0 5px;text-align:left}
 .machine input,.fixrow input,.fixrow select{display:block;min-width:0;width:100%;margin-top:4px;padding:9px;font:inherit;font-size:16px;background:var(--bg);color:var(--ink);border:1px solid var(--line);border-radius:8px}
 .fixrow [hidden]{display:none}.fixrow .ctl{justify-content:flex-end;gap:12px}
+.movement{cursor:auto;margin-block:6px}
+.movement fieldset{margin:0;padding:0;border:0;min-width:0}
+.movement legend{font-weight:650;padding:0;max-width:100%}
+.movement summary{display:flex;align-items:center;min-height:44px;color:var(--acc);cursor:pointer}
+.movement summary::after{content:" +";margin-left:6px}.movement details[open] summary::after{content:" −"}
+.movement select,.movement input{min-height:44px}
+.movement .clear{margin-right:auto;color:var(--bad)}
+.dl:has([data-set-movement]){height:auto;flex-wrap:wrap}
+.dl [data-set-movement]{min-height:44px}
 .setplace{font-size:12px;margin:3px 8px 0;color:var(--ink2);overflow-wrap:anywhere}
 .fixbtn{margin-left:auto;padding:4px;border:0;background:none;color:var(--acc);font:inherit;font-size:12px;cursor:pointer}
 .fxo{border-top:1px solid var(--line);margin-top:4px;padding-top:6px}
@@ -256,6 +267,7 @@ svg.bar{width:100%;height:auto;display:block;touch-action:pan-y;-webkit-user-sel
 .row.done{height:139px}.row:first-child{border-top-color:transparent}
 /* Let the full variation and note wrap, even on a narrow phone. */
 .row.hn,.row.done.hn{height:auto}
+.row.done:has([data-set-movement]){height:auto}
 .variation{display:block;font-size:13px;font-weight:600;line-height:1.35;overflow-wrap:anywhere}
 .row .variation{margin:0 8px 8px}.nx .variation{margin-top:3px}
 .rn{margin:0;padding:0 8px 8px 8px;font-size:12.5px;line-height:1.35;color:var(--ink2);white-space:pre-line;overflow-wrap:anywhere;word-break:break-word}
@@ -468,6 +480,7 @@ function cntText(s){return s.sides?repsShort(s):runsOf(s).join('+');}
 // the Change control: one number a side when the sides are equal (saved as that number: a count a side)
 function startV(s){const r=runsOf(s);return s.sides&&r.length===2&&r[0]===r[1]?[r[0]]:r;}
 function rowHtml(e,r){const id=slotId(e,r),s=r.done,nx=isNext(e,r),sel=shownId(e)===id,body=e.on==='body',ld=M.loads[r.load];
+  const canEditMovement=s?.exercise&&'movement' in s;
   const w=s&&s.weight!=null?s.weight:r.weight;
   const state=s?(s.time||'done'):nx?'next':(M.is_today||M.future?'to do':'not done');
   const w1=s?wText(w,body)+' × '+esc(repsShort(s)):esc(planText(w,r.reps,body)),rn=rowNote(e,r),v=variationText(r);
@@ -487,6 +500,7 @@ function rowHtml(e,r){const id=slotId(e,r),s=r.done,nx=isNext(e,r),sel=shownId(e
     h+='<div class="dn"><div class="sp">'+spark(s)+'</div><div class="tx">'+tx+'</div></div>';
     if(s.setup)h+='<p class="setplace">'+esc(setupLine(s.setup))+'</p>';
     h+='<div class="dl"><button class="delb" data-del="'+esc(s.rec)+'" aria-expanded="'+(ui.del[s.rec]?'true':'false')+'" aria-label="Delete this set ('+esc(rowName(r))+')">Delete</button>'+
+      (canEditMovement?'<button class="fixbtn" data-set-movement aria-expanded="false" aria-label="Movement · This set only · '+esc(rowName(r))+' · '+esc(s.time)+'">Movement</button>':'')+
       (s.exercise?'<button class="fixbtn" data-fix="'+esc(s.rec)+'" aria-expanded="'+!!ui.fix[s.rec]+'">Correct this setup</button>':'')+'</div>';}
   h+='</li>';
   if(s&&ui.fix[s.rec])h+=fixRow(s);
@@ -529,7 +543,7 @@ function exerciseCard(e){const planned=e.rows.filter(r=>r.kind!=='extra'),nx=e.r
   const nd=planned.filter(r=>r.done).length;
   const cnt=planned.length?nd+' of '+planned.length+' done'+(nx?' + '+nx+' extra':''):nx+' set'+(nx>1?'s':'')+', not in the plan';
   return '<section class="card" id="ex-'+esc(e.key)+'">'+__EXERCISE_HEADING__+exNotes(e)+
-    '<div class="bara" id="bar-'+esc(e.key)+'">'+barArea(ex(e.key))+'</div><ul class="rows">'+e.rows.map(r=>rowHtml(e,r)).join('')+'</ul>'+(e.done?estimates(e):'')+'</section>';}
+    '<div class="bara" id="bar-'+esc(e.key)+'">'+barArea(ex(e.key))+'</div>'+movementDefaults(e)+'<ul class="rows">'+e.rows.map(r=>rowHtml(e,r)).join('')+'</ul>'+(e.done?estimates(e):'')+'</section>';}
 function estimates(e){const p=e.epley;let h='<div class="est">'+subHead('epley','ep-'+e.key,null);
   if(p&&p.floor!=null)h+='<p class="v">at least '+p.floor+' '+U()+' <small>(Epley, from '+g(p.weight)+' '+U()+' × '+p.reps+(p.runs?' a side':'')+')'+(p.waiting?'; '+p.waiting+' set'+(p.waiting>1?'s':'')+' waiting for your count left out':'')+'</small></p>';
   else h+='<p class="note">'+esc(p&&p.why||'Not known.')+'</p>';
@@ -595,6 +609,111 @@ function movementCue(e){
   if(e.on==='weight stack')return lift?'The stack rises first.':'The stack lowers first.';
   if(moves(e.on))return 'The weight '+(lift?'rises':'lowers')+' first. The stick moves '+(up?'up.':'down.');
   return (lift?'Lift':'Lower')+' the weight first. The stick moves '+(up?'up.':'down.');
+}
+// A planned row carries the current default even when its recording used an older one.
+function movementDefaults(e){
+  const seen=new Set();
+  let h='';
+  for(const r of e.rows){
+    const v=r.variation||'';
+    if(!('movement' in r)||seen.has(v)||r.kind==='extra'&&!r.done?.exercise)continue;
+    seen.add(v);
+    h+='<button class="fxl" data-movement="'+esc(e.key)+'" data-variation="'+esc(v)+'" aria-expanded="false">'+
+      '<span class="t"><b>Future sets · '+esc(v||'No variation')+'</b><br>'+
+      esc(r.movement?.description||'Movement (optional)')+'</span><span class="c">'+(r.movement?'Edit':'Add')+'</span></button>';
+  }
+  return h;
+}
+// Keep the draft, including a failed save, across day refreshes and row reordering.
+// Key by the exact write target, never the row index or the currently selected set.
+const movementEditors=new Map();
+function bindMovement(b){
+  const row=b.closest('.row'),e=ex(row?row.dataset.ex:b.dataset.movement);
+  const s=row&&findSet(row.dataset.rec),v=b.dataset.variation;
+  const target=s?{exercise:e.name,recording:s.rec}:{exercise:e.name,variation:v};
+  const key=JSON.stringify([M.day,target]);
+  function attach(form){
+    (row?b.closest('.dl'):b).after(form);
+    b.setAttribute('aria-expanded','true');
+    form.opener=b;
+  }
+  if(movementEditors.has(key))attach(movementEditors.get(key));
+  b.onclick=()=>{
+    const open=movementEditors.get(key);
+    if(open){open.querySelector('[data-skip]').click();return;}
+    const record=s?s.movement:e.rows.find(r=>(r.variation||'')===v).movement;
+    const scope=s?'This set only · '+(s.time||e.name):'Future sets · '+(v||'No variation');
+    const form=movementForm(scope,record,!!e.sides,!!s);
+    movementEditors.set(key,form);
+    attach(form);
+    const fields=form.querySelector('fieldset'),submit=form.querySelector('[type=submit]');
+    function close(){
+      movementEditors.delete(key);
+      form.remove();
+      form.opener.setAttribute('aria-expanded','false');
+      form.opener.focus();
+    }
+    form.querySelector('[data-skip]').onclick=close;
+    form.onsubmit=async ev=>{
+      ev.preventDefault();
+      if(fields.disabled)return;
+      const movement=movementValue(form);
+      if(!movement&&!record)return;
+      fields.disabled=true;
+      submit.textContent='Saving…';
+      const ok=await post('/today/movement',{...target,movement});
+      if(ok)close();
+      else{
+        fields.disabled=false;
+        submit.textContent=movement?'Confirm':'Confirm removal';
+        submit.focus({preventScroll:true});
+      }
+    };
+    form.focus({preventScroll:true});
+    form.scrollIntoView({block:'nearest'});
+  };
+}
+function movementValue(form){
+  const {detail,...answers}=Object.fromEntries(new FormData(form));
+  if(detail.trim())answers.detail=detail.trim();
+  else if(Object.values(answers).every(value=>value==='unknown'))return null;
+  return {...answers,source:'confirmed'};
+}
+function movementForm(scope,record,switches,oneSet){
+  const m=record?.movement||{};
+  const choice=(name,label,options)=>'<label>'+label+'<select name="'+name+'">'+
+    Object.entries({unknown:'Unsure',...options}).map(([value,text])=>
+      '<option value="'+value+'"'+(value===m[name]?' selected':'')+'>'+text+'</option>').join('')+'</select></label>';
+  const sides=choice('sides','How do you use each side?',{together:'Both together',blocks:'One side, then the other',alternating:'Alternate each rep',one_side:'One side only'});
+  const form=document.createElement('form');
+  form.className='askrow fixrow movement';
+  form.tabIndex=-1;
+  form.setAttribute('aria-label','Movement · '+scope);
+  form.innerHTML='<fieldset><legend>'+esc(scope)+'</legend>'+
+    (oneSet?'<p class="setup-note">'+esc(record?.description||'No movement saved for this set.')+'</p>':'')+
+    '<p class="setup-note">'+(oneSet?'Future sets stay the same.':'You can record even if you’re unsure.')+'</p>'+
+    choice('origin','Where does the weight start?',{floor:'On the floor',rack:'On a rack',in_position:'Already in position',other:'Somewhere else'})+
+    choice('before','Do you pick it up just to get ready?',{none:'No pickup',once:'Once before the set',each_rep:'Before every rep'})+
+    choice('first','How does the rep itself begin?',{raise:'Raise the weight',lower:'Lower the weight'})+
+    choice('after','After the last rep?',{put_away:'Put the weight away',rerack:'Return it to the rack',none:'No extra movement'})+
+    (switches||m.sides&&m.sides!=='unknown'?sides:'<details><summary>Side order (optional)</summary>'+sides+'</details>')+
+    '<label>In your words (optional, 160 characters)<input name="detail" maxlength="160" value="'+esc(m.detail)+'"></label>'+
+    '<div class="ctl">'+(record?'<button type="button" class="btn clear">Clear</button>':'')+
+    '<button type="button" class="btn" data-skip>Skip</button><button type="submit" class="btn pri" aria-live="polite">Confirm</button></div></fieldset>';
+  const submit=form.querySelector('[type=submit]');
+  function update(){
+    const empty=!movementValue(form);
+    submit.disabled=empty&&!record;
+    submit.textContent=empty&&record?'Confirm removal':'Confirm';
+  }
+  if(record)form.querySelector('.clear').onclick=()=>{
+    for(const el of form.querySelectorAll('select'))el.value='unknown';
+    form.elements.detail.value='';
+    update();
+  };
+  form.oninput=update;
+  update();
+  return form;
 }
 function fixRow(s){
   const f=ui.fix[s.rec];
@@ -794,8 +913,10 @@ function render(){if(dragging)return;
   h+='<details class="fold" data-fold="about" id="about"'+(ui.folds.about?' open':'')+'><summary>About this page</summary><div>'+ABOUT.map(p=>'<p>'+esc(p)+'</p>').join('')+'<p>'+esc(M.plan.words)+'</p></div></details>';
   h+=profileFold();
   h+=coachFold();
+  const active=document.activeElement?.closest('.movement')&&document.activeElement;
   replaceWorkout($('app'),h);
   bind();if($('setup'))window.dispatchEvent(new Event('today-rendered'));
+  if(active?.isConnected)active.focus({preventScroll:true});
   // The dashboard adds "Last time" links above the exercise during today-rendered.
   // Measure the final layout before restoring the reader's position.
   const n=an&&$(an.id);
@@ -826,7 +947,7 @@ function noPlan(){const w=W.noplan;
   if(rows.length){const open=ui.folds.prog;
     h+='<details class="fold" data-fold="prog" id="progday"'+(open?' open':'')+'><summary><span>'+esc(w.prog.replace('{weekday}',M.weekday))+'</span></summary><div><p>'+esc(w.prog_sub)+'</p><ul class="dlist prog">';
     rows.forEach(r=>{const sr=r.sets+(r.reps?' × '+r.reps:' sets');
-      h+='<li><span class="t">'+esc(r.exercise)+'<small>'+esc(sr)+' · '+esc(wText(r.weight,false))+'</small>'+(r.progression?'<small class="rule">'+esc(w.rule)+': '+esc(r.progression)+'</small>':'')+'</span></li>';});
+      h+='<li><span class="t">'+esc(r.exercise)+(r.variation?' · '+esc(r.variation):'')+'<small>'+esc(sr)+' · '+esc(wText(r.weight,false))+'</small>'+(r.progression?'<small class="rule">'+esc(w.rule)+': '+esc(r.progression)+'</small>':'')+'</span></li>';});
     h+='</ul></div></details>';}
   return h+'</section>';}
 // ---------------------------------------------------------------- (2026-12-10, profile-sections) the Profile tab, read-only
@@ -925,8 +1046,12 @@ async function sendWrites(){
     render();
   }
 }
+function editingSetup(){
+  const active=document.activeElement;
+  return active?.matches('input,select')&&!active.closest('.movement');
+}
 async function poll(){
-  if(document.visibilityState!=='visible'||writes.length||dragging||document.activeElement?.matches('input,select'))return;
+  if(document.visibilityState!=='visible'||writes.length||dragging||editingSetup())return;
   const started=revision;
   try{
     const r=await fetch('/today/data.json?day='+encodeURIComponent(M.day),{cache:'no-store',credentials:'same-origin'});
@@ -934,7 +1059,7 @@ async function poll(){
     const j=await r.json();
     // Hosted app grants can change without a workout or profile change.
     const grantsChanged=j?.coach?.tester && JSON.stringify(j.coach.apps)!==JSON.stringify(M.coach?.apps);
-    if(j&&j.version&&(j.version!==M.version||grantsChanged)&&started===revision&&!dragging&&!document.activeElement?.matches('input,select')){revision++;M=j;render();}
+    if(j&&j.version&&(j.version!==M.version||grantsChanged)&&started===revision&&!dragging&&!editingSetup()){revision++;M=j;render();}
   }catch(_){}
 }
 setInterval(()=>{if(M.is_today)poll();},4000);document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible')poll();});
@@ -982,6 +1107,7 @@ function bindIn(root){
   root.querySelectorAll('[data-flip]').forEach(b=>b.onclick=()=>{if(b._dragged){b._dragged=false;return;}const e=ex(b.dataset.flip),pl=placeOf(e);saveSetting(e,'/today/placement',{on:'bar',cm:Math.round(pl.cm),usb:pl.usb==='right'?'left':'right'});});
   root.querySelectorAll('svg[data-svg]').forEach(dragger);}
 function bind(){bindIn(document);
+  document.querySelectorAll('[data-movement],[data-set-movement]').forEach(bindMovement);
   document.querySelectorAll('[data-fix]').forEach(b=>b.onclick=()=>{
     const rec=b.dataset.fix,s=findSet(rec);
     if(ui.fix[rec])delete ui.fix[rec];else ui.fix[rec]={...s.setup,exercise:s.exercise};
@@ -989,7 +1115,7 @@ function bind(){bindIn(document);
   });
   document.querySelectorAll('[data-correct]').forEach(bindCorrection);
   document.querySelectorAll('details[data-fold]').forEach(d=>d.ontoggle=()=>{ui.folds[d.dataset.fold]=d.open;});
-  document.querySelectorAll('li.row').forEach(li=>{li.onclick=ev=>{if(ev.target.closest('a,button'))return;select(li.dataset.ex,li.id);};
+  document.querySelectorAll('li.row').forEach(li=>{li.onclick=ev=>{if(ev.target.closest('a,button,form'))return;select(li.dataset.ex,li.id);};
     const b=li.querySelector('.rh');if(b)b.onkeydown=ev=>{if(ev.key==='Enter'||ev.key===' '){ev.preventDefault();select(li.dataset.ex,li.id);}};});
   document.querySelectorAll('[data-go]').forEach(b=>b.onclick=()=>{const k=b.dataset.go;if(b.dataset.slot)select(k,b.dataset.slot);const c=$('ex-'+k);if(c)c.scrollIntoView({block:'start',behavior:'smooth'});});
   const opener=(k,stepOpen)=>{const s=findSet(k);if(!s)return;if(!ui.ask[k])ui.ask[k]={v:startV(s),open:false,show:false};const a=ui.ask[k];

@@ -30,7 +30,7 @@ GETS = ('/today/devices.json', '/today/relay', '/today', '/today/data.json', '/t
         '/replay', '/replay/', '/replay/heights', '/workout-buddy-process.html')
 REC = re.compile(r'^/replay/([0-9]{1,5}(?:-[0-9]{8}-[0-9]{4})?(?:-[a-z0-9]{1,8})?)\.html$')    # replay_server's REC_RE
 POSTS = ('/today/answer', '/today/placement', '/today/bar', '/today/sides', '/today/end-note', '/today/facts',
-         '/today/delete', '/today/restore', '/today/set-setup')
+         '/today/delete', '/today/restore', '/today/set-setup', '/today/movement')
 ACCOUNT_POSTS = ('/today/app-end', '/today/device-access')
 OWN = ('/signin', '/signout') + ACCOUNT_POSTS
 TYPES = ('text/html; charset=utf-8', 'application/json; charset=utf-8')

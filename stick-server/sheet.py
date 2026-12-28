@@ -2307,6 +2307,7 @@ def rows_for(path, name=None, exercise=None, weight=None, cal=False, a=None, c=N
         notes.append(DOWN_NOTE)
     if arrival is not None and lb and lb.get('from_plan'):
         arrival['plan_label'] = lb
+        arrival['movement_start'] = h['start_epoch']
     if h['stop_reason'] == 1:
         notes.append('stopped by itself at 3 minutes')
     elif h['stop_reason'] == 2:
@@ -2544,7 +2545,7 @@ def _cols(headers):
 
     return dict(ex=col('exercise', prefix='exercise'), w=col(prefix='weight'), s=col('sets'), r=col('reps'),
                 l=col(prefix='limit'), date=col('date'), day=col('day'), note=col('note'), prog=col('progression'),
-                variation=col('variation') if col('day') is None else None)
+                variation=col('variation'))
 
 
 def _cell(row, i):
@@ -3347,10 +3348,16 @@ def read_program():
 
 def write_program(items):
     """Replaces the Program tab WHOLE with these rows (dicts by header name: Day, Exercise, Weight (lb), Sets, Reps,
-    Limit (%), Note, Progression). A tab that lacks the Progression column gets it at the right end (the door adds a
+    Limit (%), Note, Progression, optional Variation). The door appends missing columns (it adds a
     header a row names). The copy kept here is dropped so the next read is fresh. Returns the number of rows."""
     w = _need()
-    rows = [{k: safe_text(v) for k, v in r.items()} for r in items]
+    rows = []
+    for item in items:
+        row = {k: safe_text(v) for k, v in item.items() if k != 'Variation'}
+        variation = variation_text(item.get('Variation', ''))
+        if variation:
+            row['Variation'] = "'" + variation  # keep dates and leading apostrophes literal, as on Plan
+        rows.append(row)
     with Locked():
         try:
             n = w.replace('Program', rows)
