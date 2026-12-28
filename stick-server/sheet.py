@@ -2,6 +2,7 @@
 'Account-local workout log, analysis and background jobs.'
 
 
+import contextlib
 import datetime
 import fcntl
 import hashlib
@@ -1043,14 +1044,65 @@ def label_epoch(lab):
         return 0.0
 
 
+@contextlib.contextmanager
+def _locked_labels():
+    """Serialize local read-modify-write only. Today must never wait here on a sheet call."""
+    os.makedirs(STATE, mode=0o700, exist_ok=True)
+    with open(_state('labels.lock'), 'a') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        try:
+            with open(LABELS) as f:
+                labels = json.load(f)
+        except FileNotFoundError:
+            labels = {}
+        if not isinstance(labels, dict):
+            raise ValueError('invalid saved answers')
+        yield labels
+
+
+def _save_labels(labels):
+    os.makedirs(os.path.dirname(LABELS), mode=0o700, exist_ok=True)
+    tmp = LABELS + '.tmp'
+    old = os.umask(0o077)
+    try:
+        with open(tmp, 'w') as f:
+            json.dump(labels, f, indent=1)
+        os.replace(tmp, LABELS)
+    finally:
+        os.umask(old)
+
+
+def _send_answer(w, rec, lab):
+    """Called under the sheet lock, with no local label lock across the remote call."""
+    if load_labels().get(rec) != lab:
+        return False
+    if w.update('Sets', {'Recording': rec}, {'Actual reps': runs_text(lab)}) != 1:
+        return False
+    with _locked_labels() as labels:
+        if labels.get(rec) == lab and lab.get('pending_sheet'):
+            del labels[rec]['pending_sheet']
+            _save_labels(labels)
+    return True
+
+
 def write_label(recording, reps, exercise, source, at=None, **extra):
 
 
+    with _locked_labels() as labels:
+        return _write_label(labels, recording, reps, exercise, source, at, **extra)
+
+
+def _write_label(labels, recording, reps, exercise, source, at=None, **extra):
     n, runs = parse_reps(reps)
     if n is None:
         raise ValueError('reps must be a whole number such as 7, or runs such as 7+7')
-    labels = load_labels()
     old = labels.get(recording)
+    if old and source == 'on the stick':
+        # Recheck after acquiring the label lock. An earlier worker may
+        # have read its binary before another upload or a page correction.
+        prior = label_epoch(old)
+        if not extra.get('answered_at') or not prior or extra['answered_at'] <= prior:
+            return None
     ex = exercise or (old or {}).get('exercise', '')
     if len(runs) == 1 and one_sided(ex):
 
@@ -1067,15 +1119,7 @@ def write_label(recording, reps, exercise, source, at=None, **extra):
     elif old and old.get('replaced'):
         lab['replaced'] = old['replaced']
     labels[recording] = lab
-    os.makedirs(os.path.dirname(LABELS), mode=0o700, exist_ok=True)
-    tmp = LABELS + '.tmp'
-    old = os.umask(0o077)
-    try:
-        with open(tmp, 'w') as f:
-            json.dump(labels, f, indent=1)
-        os.replace(tmp, LABELS)
-    finally:
-        os.umask(old)
+    _save_labels(labels)
     return labels[recording]
 
 
@@ -1526,14 +1570,15 @@ def label_set(recording, reps, exercise=None, source='coach', background=True):
     w = _need()
     if is_deleted(recording):
         raise ValueError('%s is deleted: put it back first (sheet.py restore)' % recording)
-    if not exercise:
-        hit = [r for r in read_table('Sets') if r.get('Recording') == recording]
-        exercise = (hit[0].get('Exercise') if hit else '') or ''
     hit = [r for r in read_table('Sets') if r.get('Recording') == recording]
+    if len(hit) > 1:
+        raise ValueError('repeated recording ID, answer not written')
+    if not exercise:
+        exercise = (hit[0].get('Exercise') if hit else '') or ''
     counted = maths_count(hit[0]) if hit else None
-    lab = write_label(recording, reps, exercise, source, counted=counted)
+    lab = write_label(recording, reps, exercise, source, counted=counted, pending_sheet=True)
     with Locked():
-        w.update('Sets', {'Recording': recording}, {'Actual reps': runs_text(lab)})
+        _send_answer(w, recording, lab)
     if background:
         spawn('learn-from', recording)
     return lab
@@ -1654,7 +1699,7 @@ def _today(fn, *args):
 def page_answer(recording, reps, exercise='', counted=None):
 
 
-    lab = write_label(recording, reps, exercise or '', 'on the Today page', counted=counted)
+    lab = write_label(recording, reps, exercise or '', 'on the Today page', counted=counted, pending_sheet=True)
     log('%s: answer on the Today page %s%s' % (recording, runs_text(lab),
                                                 ', replaced ' + lab['replaced'] if lab.get('replaced') else ''))
     spawn('page-answer', recording)
@@ -1673,8 +1718,8 @@ def page_answer_sync(recording):
     if w:
         try:
             with Locked():
-                if any(r.get('Recording') == recording for r in read_table('Sets')):
-                    w.update('Sets', {'Recording': recording}, {'Actual reps': runs_text(lab)})
+                if (sum(r.get('Recording') == recording for r in read_table('Sets')) == 1
+                        and _send_answer(w, recording, lab)):
                     line += ', "Actual reps" written'
         except SheetError as e:
             line += '; "Actual reps" not written yet (%s)' % e
@@ -1688,7 +1733,8 @@ def take_answer(path):
 
 
     try:
-        data = open(path, 'rb').read()
+        with open(path, 'rb') as f:
+            data = f.read()
         h, res, lb = liftfiles.read(data)
         a = liftfiles.answer(data, h)
     except (OSError, ValueError):
@@ -1723,16 +1769,18 @@ def take_answer(path):
                 'both sides is not taken (say the count a side)' % (rec, said))
             return None
         said = '%d+%d' % (said // 2, said // 2)
-    lab = write_label(rec, said, ex, 'on the stick', at=at, answered_at=a['at'], how=a['how'], asked=a['asked'],
+    lab = write_label(rec, said, ex, 'on the stick', at=at, answered_at=a['at'], how=a['how'], asked=a['asked'], pending_sheet=True,
                       counted=a['shown'] if a['shown'] or (res and not res['reps']) else (res or {}).get('reps'))
+    if lab is None:
+        return None
     w = writer()
     line = '%s: answer on the stick %s (%s)%s' % (rec, runs_text(lab), a['how'] or '-',
                                                   ', replaced ' + lab['replaced'] if lab.get('replaced') else '')
     if w:
         try:
             with Locked():
-                if any(r.get('Recording') == rec for r in read_table('Sets')):
-                    w.update('Sets', {'Recording': rec}, {'Actual reps': runs_text(lab)})
+                if sum(r.get('Recording') == rec for r in read_table('Sets')) == 1:
+                    _send_answer(w, rec, lab)
         except SheetError as e:
             line += '; "Actual reps" not written yet (%s)' % e
     log(line)
@@ -1744,23 +1792,17 @@ def take_answer(path):
 def drop_label(recording):
     """A wrong answer taken back: the label goes, "Actual reps" is cleared on its row, and the exercise is learned
     again from the labels left (its profile is forgotten when none is left). Returns a short line."""
-    labels = load_labels()
-    lab = labels.pop(recording, None)
-    if not lab:
-        return '%s: no answer known for it' % recording
-    tmp = LABELS + '.tmp'
-    old = os.umask(0o077)
-    try:
-        with open(tmp, 'w') as f:
-            json.dump(labels, f, indent=1)
-        os.replace(tmp, LABELS)
-    finally:
-        os.umask(old)
+    with _locked_labels() as labels:
+        lab = labels.pop(recording, None)
+        if not lab:
+            return '%s: no answer known for it' % recording
+        _save_labels(labels)
     w = writer()
     if w:
         try:
             with Locked():
-                w.update('Sets', {'Recording': recording}, {'Actual reps': ''})
+                if recording not in load_labels():
+                    w.update('Sets', {'Recording': recording}, {'Actual reps': ''})
         except SheetError:
             pass
     ex = lab.get('exercise') or ''
@@ -1811,13 +1853,53 @@ def learn_sync():
     w = writer()
     if not w:
         return 'no sheet address yet'
-    todo = actual_reps_waiting(live(read_table('Sets')))
+    before = load_labels()
+    rows = live(read_table('Sets'))
+    todo = actual_reps_waiting(rows)
+    # A queued set can reach the sheet without a separate answer update,
+    # and an update can succeed even if its reply is lost.
+    pending = {rec for rec, lab in before.items() if lab.get('pending_sheet')}
+    if pending:
+        matched = set()
+        seen = set()
+        for row in rows:
+            rec = row.get('Recording')
+            if rec not in pending:
+                continue
+            lab = before[rec]
+            if rec in seen:
+                matched.discard(rec)
+            elif (str(row.get('Actual reps', '')).strip() == str(runs_text(lab))
+                  and ex_key(row.get('Exercise')) == ex_key(lab.get('exercise'))):
+                matched.add(rec)
+            seen.add(rec)
+        if matched:
+            with _locked_labels() as labels:
+                for rec in matched:
+                    if labels.get(rec) == before[rec]:
+                        del labels[rec]['pending_sheet']
+                _save_labels(labels)
     lines = []
-    for rec, t, ex in todo:
+    for rec, _, _ in todo:
+        # A direct edit is saved locally before its worker updates the sheet.
+        # Until acknowledgement, a conflicting sheet value may be the old copy.
+        if (before.get(rec) or {}).get('pending_sheet'):
+            continue
         try:
-            row = next((r for r in read_table('Sets') if r.get('Recording') == rec), {})
-            counted = maths_count(row)
-            write_label(rec, t, ex, 'typed in the sheet', counted=counted)
+            # The initial scan only identifies work. Fetch the current answer
+            # again, and never overwrite a concurrent correction with that scan.
+            rows = [r for r in live(read_table('Sets')) if r.get('Recording') == rec]
+            if len(rows) != 1:
+                continue
+            current = actual_reps_waiting(rows)
+            if not current:
+                continue
+            _, t, ex = current[0]
+            counted = maths_count(rows[0])
+            with _locked_labels() as labels:
+                if labels.get(rec) != before.get(rec):
+                    continue
+                _write_label(labels, rec, t, ex, 'typed in the sheet', counted=counted)
         except ValueError:
             continue
         lines.append(learn_from(rec))

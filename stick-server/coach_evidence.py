@@ -18,6 +18,20 @@ def _number(value):
     return None
 
 
+def unique_sets(rows):
+    """A recording ID must identify exactly one set before joining any rep rows."""
+    counts = Counter(str(row.get('Recording') or '') for row in rows)
+    duplicates = {key for key,n in counts.items() if key and n > 1}
+    return [row for row in rows if str(row.get('Recording') or '') not in duplicates], duplicates
+
+
+def warn_duplicates(sync, gaps, duplicates):
+    if duplicates:
+        sync.pop('latest_visible', None)
+        sync['warning'] = 'Repeated recording IDs. Affected sets and recording gaps are omitted.'
+        gaps.clear()
+
+
 def sync_state(sticks, server, now):
     """Zero pending is only an observation. A delayed last set may be invisible."""
     if server:
@@ -112,17 +126,29 @@ def _bounds(row, reps, n, loss):
     best = max(speeds)
     if best != _number(row.get('Best speed (m/s)')) or speeds[-1] != _number(row.get('Last speed (m/s)')):
         return None
+    # Keep the raw summary check above. Match history.rep_speeds for display and rounding bounds.
+    speeds = [float('%.2f' % s) for s in speeds]
+    best = max(speeds)
     bounds = [(max(0, 100 * (1 - (s + .005) / (best - .005))),
                100 * (1 - (s - .005) / (best + .005))) for s in speeds]
+    if speeds.count(best) == 1:
+        # The reference and this rep are the very same observation.
+        bounds[speeds.index(best)] = (0, 0)
     lo, hi = bounds[-1]
-    return bounds if lo - .5 <= loss <= hi + .5 else None
+    return (bounds, speeds) if lo - .5 <= loss <= hi + .5 else None
+
+
+def exercise_conflict(row, reps):
+    """A correction may have reached Sets before all the matching Reps."""
+    key = sheet.ex_key(str(row.get('Exercise') or ''))
+    return any(str(r.get('Exercise') or '').strip() and sheet.ex_key(str(r['Exercise'])) != key for r in reps)
 
 
 def describe(row, reps, pending=False):
     """Use only this recording's facts and the same read of Sets and Reps."""
     n = _number(row.get('Reps'))
     result = dict(count_source=row.get('Count source'), speed_use='withheld')
-    if type(n) is int and n > 0:
+    if type(n) is int and (n > 0 or (n == 0 and result['count_source'] == 'the user said it')):
         result['reps'] = n
     setup = row.get('Setup') or {}
     move = (row.get('Movement') or {}).get('movement') or {}
@@ -133,34 +159,51 @@ def describe(row, reps, pending=False):
     stated = setup.get('starts_with')
     if pending:
         reason = 'correction or upload pending'
+    elif result.get('reps') == 0:
+        reason = 'zero working reps reported'
+    elif exercise_conflict(row, reps):
+        reason = 'rep exercise differs from set'
     elif 'reps' not in result or row.get('Worth asking how many') or sheet.unclear(row):
-        reason = 'check the working count'
+        reason = 'working count uncertain'
     elif sheet.row_sides(row) or move.get('sides') in ('blocks', 'alternating', 'one_side') or any(r.get('Side') for r in reps):
-        reason = 'review each side separately'
+        reason = 'separate sides'
     elif setup.get('uncertain') or not setup.get('stick_on') or setup.get('concentric_is') != 'up':
-        reason = 'upward sensor motion may not be the effort'
+        reason = 'upward effort unverified'
     elif (expected and expected != first) or (first and stated and first != stated + ' first'):
-        reason = 'check first working direction'
+        reason = 'working direction absent or conflicting'
     elif first == 'eccentric first' and str(row.get('Eccentric times (s)') or '').startswith('-'):
-        reason = 'check setup and first lowering'
-    elif any(flag in note for flag in ('turned on bar', 'moved or fell', 'speeds doubtful', 'speeds are doubtful')):
+        reason = 'first lowering time missing'
+    elif any(flag in note for flag in ('turned on bar', 'moved or fell', 'speed doubtful',
+                                        'speeds doubtful', 'speeds are doubtful')):
         reason = 'movement or speed warning'
     elif loss is None or not 0 <= loss <= 100:
         reason = 'no reliable slowdown'
     else:
-        bounds = _bounds(row, reps, n, loss)
-        if bounds:
-            result.update(speed_use='descriptive only', final_loss_pct=loss)
+        measurements = _bounds(row, reps, n, loss)
+        if measurements:
+            bounds, speeds = measurements
+            best = max(speeds)
+            result.update(speed_use='descriptive only', final_loss_pct=loss,
+                          displayed_speed_m_s=dict(first=speeds[0], last=speeds[-1], fastest=best,
+                                                   fastest_reps=[i for i, s in enumerate(speeds, 1) if s == best]))
             limit, past = _number(row.get('Limit (%)')), _number(row.get('Past limit at rep'))
-            if limit and 0 < limit <= 100 and type(past) is int and 1 <= past <= n:
-                result.update(mark_pct=limit, reported_first_crossing_rep=past)
+            if not limit or not 0 < limit <= 100:
+                return result
+            result['mark_pct'] = limit
+            if type(past) is int and 1 <= past <= n:
+                result['reported_first_crossing_rep'] = past
                 lo, hi = bounds[past-1]
-                if hi <= limit or any(a > limit + 1e-9 for a, b in bounds[:past-1]):
-                    result['caution'] = 'check crossing against speeds'
+                if hi <= limit + 1e-9 or any(a > limit + 1e-9 for a, b in bounds[:past-1]):
+                    result['caution'] = 'crossing inconsistent with displayed speeds'
                 elif lo <= limit + 1e-9 or (loss < limit and bounds[-1][1] >= limit - 1e-9):
                     result['caution'] = 'rounding near mark'
+            else:
+                if past is not None or any(lo > limit + 1e-9 for lo, hi in bounds):
+                    result['caution'] = 'crossing inconsistent with displayed speeds'
+                elif any(hi > limit + 1e-9 for lo, hi in bounds):
+                    result['caution'] = 'rounding near mark'
             return result
-        reason = 'check rep speeds and count together'
+        reason = 'missing or inconsistent rep measurements'
     result['reason'] = reason
     return result
 
@@ -168,17 +211,20 @@ def describe(row, reps, pending=False):
 def corrections(rows, labels):
     """Return pending counts from this account, without writing either source.
 
-    A Today answer may reach local storage before the sheet. If both contain
+    A direct answer can reach local storage before the sheet. If both contain
     answers and disagree, no timestamp order is guaranteed.
     """
     changes = {}
     for r in rows:
         rec = r.get('Recording')
-        actual = str(r.get('Actual reps') or '').strip()
+        actual = r.get('Actual reps')
+        actual = '' if actual is None else str(actual).strip()
         label = labels.get(rec) or {}
         linked = (rec and label.get('exercise') and sheet.ex_key(label['exercise']) == sheet.ex_key(r.get('Exercise')))
         local = sheet.runs_text(label) if linked else None
-        if not actual and not (local and label.get('source') == 'on the Today page'):
+        direct = label.get('source') in ('on the Today page', 'on the stick', 'coach', 'the coach (correct_set)')
+        has_local = local is not None and local != ''
+        if not actual and not (has_local and direct):
             continue
         n, runs = sheet.parse_reps(actual or local)
         if n is None:
@@ -188,9 +234,11 @@ def corrections(rows, labels):
         if sides and len(runs) == 1:
             runs = [n, n]
             n *= 2
-        if actual and local and sheet.parse_reps(local) != (n, runs):
+        if actual and has_local and sheet.parse_reps(local) != (n, runs):
             changes[rec] = None
-        elif (not actual or sheet.count_source(r.get('Counted by')) != 'said' or
+        # Repeating an already stated count can still leave a newer write in flight.
+        elif ((linked and label.get('pending_sheet')) or not actual or
+              sheet.count_source(r.get('Counted by')) != 'said' or
               n != _number(r.get('Reps')) or (len(runs) > 1 and runs != sides)):
             changes[rec] = n
     return changes
@@ -199,13 +247,15 @@ def corrections(rows, labels):
 def corrected(row, changes):
     """Overlay only the coach response. Keep an unresolved count blank."""
     rec = row.get('Recording')
-    if rec not in changes:
+    if rec in changes:
+        n = changes[rec]
+        row['Reps'] = n if n is not None else ''
+        row['Count source'] = 'the user said it' if n is not None else 'no count yet'
+        row['Counted by'] = 'pending correction' if n is not None else 'check conflicting answers'
+        row['Worth asking how many'] = n is None
+    elif row.get('Count source') != 'the user said it' or _number(row.get('Reps')) != 0:
         return
-    n = changes[rec]
-    row['Reps'] = n if n is not None else ''
-    row['Count source'] = 'the user said it' if n is not None else 'no count yet'
-    row['Counted by'] = 'pending correction' if n is not None else 'check conflicting answers'
-    row['Worth asking how many'] = n is None
+    # Even after the set row updates, old rep rows may still be present.
     for key in ('Best speed (m/s)', 'Last speed (m/s)', 'Slowed (%)', 'Past limit at rep',
                 'Rep speeds (m/s)', 'Eccentric times (s)'):
         row[key] = ''

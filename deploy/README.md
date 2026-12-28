@@ -41,6 +41,34 @@ the generated page as its owner before and after recovery. Remove the scratch ve
 Both modes exercise the runner's **same-user test path**. Unix permissions, sudo, systemd,
 external OAuth, HTTPS, the device and real Drive behavior require separate checks.
 
+## Protecting corrections during an upgrade
+
+Upgrading from v0.3.0 to v0.3.1 updates the server. Keep your stick firmware, pairing and saved
+workouts. No data conversion or MCP input changes are required.
+
+1. Let pending recordings finish uploading over each route. Pause writes
+   and drain outstanding jobs. Resolve conflicting recording IDs, pending
+   corrections and differences between the local answers and the sheet.
+   An empty server queue cannot rule out an older copy waiting on a phone.
+2. Back up current accounts and sheets. Use the code switch procedure below
+   with your existing configuration. Verify the checksums and restart.
+   With a test account, check that a saved correction still appears once
+   and the same count and source appear in the set and rep views.
+3. In paired MCP reads, preserve the stated count when measurement details
+   are withheld. A repeated count can still have an edit in flight. Check
+   for missing summaries, source counts for each slowdown mean and warnings
+   about duplicate IDs. A rejected stale upload may keep retrying. Compare
+   its recording and answer with the saved set before resolving it.
+
+**Rollback warning.** The previous upload handler can replace a newer
+answer with a delayed older copy. For a problem confined to the coach
+views, stage the prior version with the updated `sheet.py`, `uploads.py`
+and `liftfiles.py` together under `stick-server/`. Check that the three
+files match the new release before switching. Older views lose the new
+measurement safeguards. If you also revert the writers, keep writes paused
+until outstanding devices and sheet edits have been reconciled. Keep the
+latest account data through code changes.
+
 ## Upgrading the coach connector
 
 Version 0.3.0 changes how MCP clients read rest and speed. No firmware update,
@@ -68,7 +96,7 @@ new pairing or bulk data migration is required.
    The first reported crossing and final loss can differ. Rep details
    may be unavailable while a correction is pending.
 
-To roll back, drain jobs and stop the service. Select the previous code
+For versions before 0.3.1, drain jobs and stop the service. Select the previous code
 directory, restart and reconnect the client. Keep the current data and sheets.
 
 ## Upgrading for movement setup
@@ -272,7 +300,8 @@ For a code-only update, retain the last release and install the reviewed new cod
 new root-owned sibling (for example `code/r2`) with the same modes as above. Compare
 the helpers, configuration, unit, dependencies and data formats first. If unchanged,
 run `bash deploy/state.sh select "$base" r2` while stopped. This atomically switches
-`code/current`. Start the unit and repeat the checks. For rollback, stop it, select
-`r1` the same way and restart. If those other components changed, restore the matching
+`code/current`. Start the unit and repeat the checks. For rollback, first check the [v0.3.1
+writer precautions](#protecting-corrections-during-an-upgrade). Stop the service, select the
+verified fallback the same way and restart. If those other components changed, restore the matching
 versions and assess state compatibility before starting. Keep the proxy closed until
 account separation and sheet consistency are confirmed.

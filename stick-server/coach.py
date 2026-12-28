@@ -62,7 +62,8 @@ def count(**kw):
         _private_dir()
         p = os.path.join(DIR, 'counts.json')
         try:
-            c = json.load(open(p))
+            with open(p) as f:
+                c = json.load(f)
         except (OSError, ValueError):
             c = {}
         day = time.strftime('%Y-%m-%d')
@@ -318,6 +319,7 @@ START_KEYS = W(
     'reps, an assumption), ask (true only where one question "how many did you do?" is worth it), best (Best speed m/s), slowed '
     '(Slowed %), past (Past limit at rep), speeds (Rep speeds m/s), eccentric (Eccentric times s), rest (legacy field, omitted by this connector), gap_s (from the end of the visible recording '
     'before to the start of this one, without verifying rest), '
+    'speed_withheld (why a summary is unavailable), speed_caution (uncertainty in the mark), '
     'note (the Note column), planned_variation (prescribed), actual_variation (as stated by the user), '
     'setup and movement (this recording only, as in get_sets), '
     'warm_up (true for a set done for a warm-up plan '
@@ -472,7 +474,8 @@ TOOLS = [
              '; and, worked out by the home server (not columns of the sheet): ' + W(G.listing('', list(G.FIELDS), {
                  h: G.FIELDS[h]['short'] for h in G.FIELDS})) + '. ' + ADDED_WORDS + ' ' +
              SPEED_WORDS + ' ' + COUNT_WORDS + ' ' + REPLAY_WORDS + ' ' + DELETED_WORDS +
-             ' Use it to see what they did before you plan or advise; get_reps gives the rep-by-rep numbers of one set.'),
+             ' Use days=1 for today alone. At most 300 sets are returned. Use get_history for longer periods '
+             'and get_reps for the individual readings of one set.'),
          inputSchema={'type': 'object', 'properties': {
              'days': {'type': 'integer', 'minimum': 1, 'maximum': 365, 'default': 7,
                       'description': 'How many days back, today included (1 = today only). Default 7.'}},
@@ -525,9 +528,8 @@ TOOLS = [
              'list with "undated" removes them). Rules for each row (the stick\'s): exercise 1 '
              'to 32 plain letters (it is shown on a small screen: "Romanian deadlift", not a long description); '
              'weight_lb 0 to 1000 pounds or left out; sets 1 to 20 (left out = 1); reps 1 to 50 or left out; '
-             'limit_pct is the slowdown mark in %: the set is marked when a rep gets that much slower than the set\'s '
-             'best (whether the user uses it as a signal to stop or reads it afterwards is their preference: see the '
-             'instructions): 10 to 40, '
+             'limit_pct is the slowdown mark in percent relative to the fastest full rep. A crossing is '
+             'strictly above the mark. Set it to 10 through 40, '
              '0 = Off, left out = the stick\'s own Limit setting (20% unless the user changed it); note: up to 300 letters '
              'for the user (cues, rest; a note starting "warm-up" marks a warm-up row), not shown on the stick; at most 64 '
              'rows. Check setup_status before planning more than 16 rows on older firmware. The stick shows the next planned set ("Overhead press, '
@@ -844,25 +846,21 @@ INSTRUCTIONS = (
     'For an exercise done one side at a time (get_exercises; set_exercise only when the user says so) every count is a '
     'count a side ("7" = 7 with each side) and its speeds are kept side by side: compare reps only within one side. '
     'Each set has a replay page (get_sets, "Replay"): a link the user can open on their own devices (it is private and '
-    'will not open for you); offer it when they ask how a set looked or when a set had uneven reps, a slow last rep or '
-    'a tilt worth seeing; never invent one. The sheet has its own "Guide" tab, written by the home server from the same '
+    'will not open for you); offer it when they ask how a set looked. '
+    'Never invent a link. The sheet has its own "Guide" tab, written by the home server from the same '
     'words as these descriptions, so the sheet explains its tabs and columns to anyone who reads it another way. '
     'HOW TO COACH IS THE USER\'S TO DECIDE, NOT THIS CONNECTOR\'S. These descriptions say what the numbers are and how '
     'the tools work. How they want to train and to be coached is in their "About me" (get_profile): read it first, and '
-    'what it says WINS over any default below. Where a preference you need is not there, ask them once and, when they '
+    'the measurements do not determine those preferences. Where a preference you need is not there, ask them once and, when they '
     'agree, save it to "About me" (set_profile, section about_me) so that no later chat has to ask again. What they '
     'want from training is in "Goals" (only they state a goal) and why the program is what it is in "Program notes" '
     '(bring them up to date when you change the program). Three things are not '
     'preferences and hold whatever anyone says: never invent a number or a count; the numbers come from one motion '
     'sensor with limited checks, so use them to notice and to ask, never to diagnose '
     'technique or an injury; and never write a link, a set or a row that the tools did not give you. '
-    'THE SLOWDOWN MARK (limit_pct in a plan or program row; "Limit (%)" and "Past limit at rep" in Sets) is a threshold '
-    'a set is measured against. People use it in two ways: as a signal to end the set when it is reached, or as a '
-    'measure read afterwards, with the planned reps finished. Which one the user wants is a preference: if "About me" '
-    'does not say, ask once and save their answer. Until you know, treat it as a measure read afterwards and do NOT '
-    'tell them they should have stopped at the mark. Compare like movements across sets and sessions, considering '
-    'tempo, load, travel, placement and how the set felt. Speed alone cannot establish effort, recovery, '
-    'reps in reserve or the reason a movement changed. Interpret the measurements in context as their coach.')
+    'The slowdown mark is a configured percentage relative to the fastest full rep in the set. '
+    'A reported crossing can precede the fastest rep. It records a measurement only. '
+    'The sensor cannot establish effort, recovery, reps in reserve or the cause of a speed change.')
 
 
 def with_replay(row):
@@ -899,13 +897,27 @@ def with_count(r):
     return r
 
 
-def _sync(rows, times, corrections):
+def _history_corrections(days):
+    """Resolve disputes before computing historical figures from the same answer snapshot."""
+    changed = evidence.corrections(days.rows.values(), days.answers)
+    disputed = {rec for rec, n in changed.items() if n is None}
+    if PAIRED is not None and disputed:
+        for entries in days.by_day.values():
+            for entry in entries:
+                if entry['rec'] in disputed:
+                    # Keep the set in training days and volume counts. Neither answer can supply a top set.
+                    entry.update(done_reps=None, runs=None, reps=None, ask=True, source='none')
+    return changed
+
+
+def _sync(rows, times, corrections, changed=None):
     # One snapshot, not a claim of atomic visibility across the device and log.
     pending = (set(sheet.queue_names()) | set(sheet.uploads.pending())) - sheet.deleted_sets().keys()
     now = int(time.time())
     state = evidence.sync_state(paired_sticks(), pending, now)
     ordered, gaps, sync = evidence.timeline(rows, times, state, now)
-    changed = evidence.corrections(rows, sheet.load_labels())
+    if changed is None:
+        changed = evidence.corrections(rows, sheet.load_labels())
     waiting = pending | {rec for rec, _, _ in corrections} | set(changed)
     if waiting.intersection(str(r.get('Recording') or '') for r in rows):
         sync['review_pending'] = True
@@ -917,7 +929,7 @@ def t_get_sets(a):
     if isinstance(days, bool) or not isinstance(days, int) or not 1 <= days <= 365:
         raise Refused('days must be a whole number from 1 to 365.')
     tabs = read_tabs('Sets', 'Reps')
-    rows = tabs['Sets']
+    rows, duplicates = evidence.unique_sets(tabs['Sets'])
     corrections = sheet.actual_reps_waiting(rows)
     if corrections:
         sheet.spawn('learn-sync')
@@ -930,7 +942,10 @@ def t_get_sets(a):
     reps_of = HIST.reps_by_recording(tabs['Reps'])
     tm = HIST.timing(keep, reps_of)
     keep, gaps, sync, waiting, changed = _sync(keep, tm, corrections)
-    keep = [with_times(with_count(with_replay(r)), tm, reps_of) for r in keep[-300:]]
+    evidence.warn_duplicates(sync, gaps, duplicates)
+    snapshots = {}
+    keep = [with_times(with_count(with_replay(r)), tm, reps_of, kept=HIST.recording_snapshot(r, snapshots))
+            for r in keep[-300:]]
     out = {'days': days, 'from': since.isoformat(), 'to': today.isoformat(), 'count': len(keep),
            'sets': keep, 'sync': sync}
     for row in keep:
@@ -950,7 +965,9 @@ def t_get_sets(a):
             gone[d] = gone.get(d, 0) + 1
     if gone:
         out['deleted_by_day'] = dict(sorted(gone.items()))
-    if not rows:
+    if duplicates:
+        out['recording_conflicts'] = len(duplicates)
+    elif not rows:
         out['note'] = 'The sheet has no sets yet.'
     elif not keep:
         out['note'] = 'No sets in these days; the sheet holds %d in all (ask for more days).' % len(rows)
@@ -991,6 +1008,8 @@ def phase_context(info, exercise, row=None, setup=None):
     context = {'concentric_is': direction, 'rep_order': order}
     if on in HIST.TD.ON_VALUES:
         context['stick_on'] = on
+    elif PAIRED is not None and direction == 'up' and not (setup or {}).get('concentric_is'):
+        context['direction_source'] = 'legacy column convention'
     if direction == 'down':
         context['note'] = sheet.DOWN_NOTE
     return context
@@ -1006,8 +1025,9 @@ def t_get_reps(a):
     if rec is None:
         raise deleted_refusal(a.get('recording')) or Refused(
             'No set "%s" in the sheet. get_sets lists the recordings (the "Recording" column).' % str(a.get('recording'))[:40])
-
-    mine = [r for r in reps if r.get('Recording') == rec and not str(r.get('Note') or '').startswith('not a rep')]
+    if rec in evidence.unique_sets(sets)[1]:
+        raise Refused('Repeated recording ID. The rep rows cannot be assigned to a unique set.')
+    mine = HIST.reps_by_recording(reps).get(rec, [])
     head = next((r for r in sets if r.get('Recording') == rec), mine[0] if mine else {})
     out = {'recording': rec, 'date': head.get('Date'), 'time': head.get('Time'), 'exercise': head.get('Exercise'),
            'weight_lb': head.get('Weight (lb)'),
@@ -1017,23 +1037,31 @@ def t_get_reps(a):
         for h in sheet.REP_ECCENTRIC_DETAIL:
             r.setdefault(h, '')
     info = sheet.replay_info(rec)
-    setup = HIST.TD.recorded_setup(head)
-    out['movement'] = _recorded_movement(head)
+    kept = HIST.recording_snapshot(head, {})
+    setup = HIST.TD.recorded_setup(head, kept)
+    out['movement'] = _recorded_movement(head, kept)
     if setup:
         out['setup'] = setup
     out['phase_context'] = phase_context(info, head.get('Exercise'), head, setup)
+    conflict = PAIRED is not None and evidence.exercise_conflict(head, mine)
     if PAIRED is not None:
-        row = with_times(with_count(head), {}, {rec: mine})
+        row = _measurement_row(head, out, mine, out['phase_context'])
         changes = evidence.corrections([head], sheet.load_labels())
         evidence.corrected(row, changes)
-        pending = rec in changes or rec in sheet.queue_names() or rec in sheet.uploads.pending()
+        pending = (rec in changes or rec in sheet.queue_names() or rec in sheet.uploads.pending()
+                   or bool(sheet.actual_reps_waiting([head])))
         out['coach_evidence'] = evidence.describe(row, mine, pending)
-        if pending:
+        if pending or out['coach_evidence'].get('reps') == 0:
             out['reps'] = []
-            out['note'] = 'Update pending. Recheck this recording before using rep measurements.'
+            out['note'] = ('Update pending. Rep measurements are unavailable for this revision.' if pending else
+                           'Zero working reps reported. Earlier measurements are omitted.')
             return out, 0
-    out.update(HIST.variations(head))
-    if out['phase_context']['concentric_is'] == 'up':
+    out.update(HIST.variations(head, kept))
+    if conflict:
+        out['note'] = 'Rep rows name a different exercise. Check the set and rep rows after sync.'
+        for rep, raw in zip(out['reps'], mine):
+            rep['Exercise'] = raw.get('Exercise')
+    elif out['phase_context']['concentric_is'] == 'up':
         timing = HIST.eccentric_timing(mine)
         if timing:
             out['eccentric_timing'] = timing
@@ -1449,8 +1477,8 @@ def _movement_defaults():
     return [record for record in HIST.TD.movement_defaults() if _confirmed(record)]
 
 
-def _recorded_movement(row):
-    return _confirmed(HIST.TD.recorded_movement(row))
+def _recorded_movement(row, kept=None):
+    return _confirmed(HIST.TD.recorded_movement(row, kept))
 
 
 def _movement_input(value):
@@ -1460,6 +1488,13 @@ def _movement_input(value):
         return HIST.TD.validate_movement(value)
     except ValueError as e:
         raise Refused(str(e)) from None
+
+
+def _correction_recording(sets, recording):
+    rec = find_recording(sets, recording)
+    if rec and rec in evidence.unique_sets(sets)[1]:
+        raise Refused('Repeated recording ID. Resolve the duplicate before correcting this set.')
+    return rec
 
 
 def t_correct_set(a):
@@ -1476,7 +1511,7 @@ def t_correct_set(a):
             value = _movement_input(a['movement'])
             correct = HIST.TD.correct_movement
         sets = sheet_rows_or_none('Sets')
-        rec = find_recording(sets, a.get('recording'))
+        rec = _correction_recording(sets, a.get('recording'))
         if rec is None:
             raise deleted_refusal(a.get('recording')) or Refused('%s needs a recorded set listed in get_sets.' % field.title())
         row = next(r for r in sets if r.get('Recording') == rec)
@@ -1503,7 +1538,7 @@ def t_correct_set(a):
     if not edit_sheet and variation is None:
         raise Refused('Give at least one of exercise, weight_lb, note, reps, variation, or send setup or movement alone.')
     sets = sheet_rows_or_none('Sets')
-    rec = find_recording(sets, a.get('recording'))
+    rec = _correction_recording(sets, a.get('recording'))
     if rec is None:
         if deleted_refusal(a.get('recording')):
             raise deleted_refusal(a.get('recording'))
@@ -2049,8 +2084,8 @@ def read_tabs(*names):
         return {n: f.result() for n, f in futs.items()}
 
 
-def _with_variations(out, row):
-    facts = HIST.variations(row)
+def _with_variations(out, row, kept=None):
+    facts = HIST.variations(row, kept)
     for k, h in (('planned_variation', 'Planned variation'), ('actual_variation', 'Actual variation')):
         if k in facts:
             out[h] = facts[k]
@@ -2058,7 +2093,7 @@ def _with_variations(out, row):
             out.pop(h, None)  # Only the recording's own facts can supply these fields.
 
 
-def with_times(row, tm, reps_of):
+def with_times(row, tm, reps_of, *, kept=None):
     """A Sets row with the fields the connector adds (guide.FIELDS): Rep speeds (m/s), Eccentric times (s), Rep order,
     Start, End, and Rest before (s)."""
     rec = str(row.get('Recording', ''))
@@ -2068,13 +2103,13 @@ def with_times(row, tm, reps_of):
 
     # summary on this machine, data.py's decision from the movement)
     row['Eccentric times (s)'] = HIST.eccentric_times(reps_of.get(rec))
-    setup = HIST.TD.recorded_setup(row)
+    setup = HIST.TD.recorded_setup(row, kept)
     row.pop('Setup', None)  # Only a recording can supply these facts.
     if setup:
         row['Setup'] = setup
-    row['Movement'] = _recorded_movement(row)
+    row['Movement'] = _recorded_movement(row, kept)
     row['Rep order'] = phase_context(sheet.replay_info(rec), row.get('Exercise'), row, setup)['rep_order']
-    _with_variations(row, row)
+    _with_variations(row, row, kept)
     row['Start'] = t.get('start', '')
     row['End'] = t.get('end', '')
     row['Rest before (s)'] = '' if t.get('rest') is None else t['rest']
@@ -2091,7 +2126,7 @@ def compact(row, ps, tm, reps_of, warm):
     rec = ps['rec']
     t = tm.get(rec) or {}
     c = {'rec': rec, 'start': t['start'][11:19] if t.get('start') else str(row.get('Time') or '')}
-    c['movement'] = _recorded_movement(row)
+    c['movement'] = _confirmed(ps.get('movement')) if 'movement' in ps else _recorded_movement(row)
     for k in ('planned_variation', 'actual_variation', 'setup'):
         if ps.get(k):
             c[k] = ps[k]
@@ -2276,6 +2311,35 @@ def _speeds_sentence(first_day):
              'out of trends; their weights, reps and e1RM count.' % sf)
 
 
+def _measurement_row(raw, entry, reps, context=None):
+    """Join measurements to the saved facts already used in this response."""
+    row = with_count(raw)
+    row['Setup'] = entry.get('setup') or {}
+    row['Movement'] = _confirmed(entry.get('movement'))
+    if context is None:
+        context = phase_context(sheet.replay_info(row['Recording']), row.get('Exercise'), row, row['Setup'])
+    row['Rep order'] = context['rep_order']
+    row['Eccentric times (s)'] = HIST.eccentric_times(reps)
+    return row
+
+
+def _recent_quality(item, row, reps_of, pending):
+    """Apply the detail view's quality limits to a compact copy, retaining count and source."""
+    rec = item['rec']
+    mine = reps_of.get(rec, [])
+    card = evidence.describe(_measurement_row(row, item, mine), mine, pending)
+    if card['speed_use'] == 'withheld':
+        item['speed_withheld'] = card['reason']
+        for field in ('speeds', 'slowed', 'past', 'best'):
+            item.pop(field, None)
+    if 'caution' in card:
+        item['speed_caution'] = card['caution']
+    if pending or card.get('reps') == 0 or evidence.exercise_conflict(row, mine):
+        item.pop('eccentric', None)
+    if pending:
+        item['review_pending'] = True
+
+
 def t_start_chat(a):
 
 
@@ -2287,7 +2351,7 @@ def t_start_chat(a):
         tabs = f_tabs.result()
         p = f_plan.result()
         notes_rows = f_notes.result()
-    sets_rows = tabs['Sets']
+    sets_rows, duplicates = evidence.unique_sets(tabs['Sets'])
     corrections = sheet.actual_reps_waiting(sets_rows)
     if corrections:
         sheet.spawn('learn-sync')
@@ -2304,6 +2368,7 @@ def t_start_chat(a):
     days = HIST.Days(sets_rows, sheet.today_here())
     out['today'].update(day_ahead(p, days.today in days.by_day))
     reps_of = HIST.reps_by_recording(tabs['Reps'])
+    changed = _history_corrections(days)
     names = days.names()
     # the exercises: today's plan, in its order; with none, those of the last 3 days trained
     order = []
@@ -2323,18 +2388,22 @@ def t_start_chat(a):
     want = set()
     for k, _ in order:
         want |= set(days.days_of(k)[-3:])
-    need = [days.rows[s['rec']] for d in sorted(want) for s in days.by_day[d]]
     # Include the latest day even when a new exercise is absent from the plan.
-    if days.days and days.days[-1] not in want:
-        need.extend(days.rows[s['rec']] for s in days.by_day[days.days[-1]])
+    if days.days:
+        want.add(days.days[-1])
+    visible = {s['rec']: s for d in sorted(want) for s in days.by_day[d]}
+    need = [days.rows[rec] for rec in visible]
     tm = HIST.timing(need, reps_of)
-    _, gaps, sync, waiting, changed = _sync(need, tm, corrections)
+    _, gaps, sync, waiting, changed = _sync(need, tm, corrections, changed)
+    evidence.warn_duplicates(sync, gaps, duplicates)
+    if duplicates:
+        out['recording_conflicts'] = len(duplicates)
     out['sync'] = sync
     rec = sync.get('latest_visible')
     if rec:
-        row = with_times(with_count(days.rows[rec]), tm, reps_of)
+        row = _measurement_row(days.rows[rec], visible[rec], reps_of.get(rec, []))
         evidence.corrected(row, changed)
-        out['latest_evidence'] = dict(recording=rec, exercise=row.get('Exercise'), start=row.get('Start'),
+        out['latest_evidence'] = dict(recording=rec, exercise=row.get('Exercise'), start=tm[rec]['start'],
                                       **evidence.describe(row, reps_of.get(rec, []), rec in waiting))
     import today
     exs = []
@@ -2362,10 +2431,7 @@ def t_start_chat(a):
                 if PAIRED is not None:
                     for item in recent:
                         evidence.add_gap(item, gaps, item['rec'], compact=True)
-                        if item['rec'] in waiting:
-                            for field in ('speeds', 'slowed', 'past', 'best', 'eccentric'):
-                                item.pop(field, None)
-                            item['review_pending'] = True
+                        _recent_quality(item, days.rows[item['rec']], reps_of, item['rec'] in waiting)
                         if item['rec'] in changed:
                             n = changed[item['rec']]
                             item['count'] = 'none' if n is None else 'said'
@@ -2417,6 +2483,30 @@ def _history(days, keys, by, first, last):
     return blocks
 
 
+def _history_quality(days, tabs, keys, changed):
+    """Use the same saved setup and movement that Days already read for each historical set."""
+    wanted = set(keys)
+    entries = {s['rec']: s for day in days.by_day.values() for s in day
+               if s['key'] in wanted and s['slowed'] is not None}
+    if not entries:
+        return
+    rows = [days.rows[rec] for rec in entries]
+    pending = set(sheet.queue_names()) | set(sheet.uploads.pending())
+    pending.update(rec for rec, _, _ in sheet.actual_reps_waiting(rows))
+    pending.update(changed)
+    reps_of = HIST.reps_by_recording(r for r in tabs['Reps'] if r.get('Recording') in entries)
+    for rec, entry in entries.items():
+        mine = reps_of.get(rec, [])
+        row = _measurement_row(days.rows[rec], entry, mine)
+        quality = evidence.describe(row, mine, rec in pending)
+        if quality['speed_use'] == 'withheld':
+            entry['slowed'] = None
+            entry['speed_withheld'] = quality['reason']
+        else:
+            # Attribute the measurement to the same sheet revision as the detail view.
+            entry['speed_source'] = sheet.count_source(row.get('Counted by'))
+
+
 def t_get_history(a):
     ex = a.get('exercise')
     by = a.get('by')
@@ -2424,19 +2514,28 @@ def t_get_history(a):
         raise Refused('exercise must be an exercise\'s name as in get_sets, or left out for every exercise.')
     if by is not None and by not in HISTORY_BY:
         raise Refused('by must be "session", "week" or "month", or left out (the finest that keeps the answer short).')
-    rows = sheet_rows_or_none('Sets')
+    tabs = read_tabs('Sets', 'Reps') if PAIRED is not None else None
+    rows, duplicates = evidence.unique_sets(tabs['Sets'] if tabs is not None else sheet_rows_or_none('Sets'))
     days = HIST.Days(rows, sheet.today_here())
+    warning = {}
+    if duplicates:
+        warning = dict(recording_conflicts=len(duplicates), note='Sets with repeated recording IDs are omitted.')
     names = days.names()
     if ex is not None:
         k = sheet.ex_key(ex)
         if k not in names:
+            if warning:
+                return dict(warning, exercise=ex, exercises_recorded=sorted(names.values())), 0
             return {'exercise': ex, 'note': 'No set of "%s" is in the sheet (names are matched ignoring case and '
                     'spacing).' % ex[:40], 'exercises_recorded': sorted(names.values())}, 0
         keys = [k]
     else:
         keys = sorted(names, key=lambda x: days.days_of(x)[0])
     if not days.days:
-        return {'note': 'The sheet has no sets yet.'}, 0
+        return warning or {'note': 'The sheet has no sets yet.'}, 0
+    if tabs is not None:
+        changed = _history_corrections(days)
+        _history_quality(days, tabs, keys, changed)
     first, last = days.days[0], days.today
     if ex is not None:
         first = days.days_of(keys[0])[0]
@@ -2446,7 +2545,9 @@ def t_get_history(a):
         if HIST.tokens(blocks) <= HISTORY_BUDGET or b == tried[-1]:
             break
     out = {'by': {'session': 'session (one row per day trained)', 'week': 'week (from Monday)', 'month': 'month'}[b],
-           'from': first.isoformat(), 'to': last.isoformat(), 'exercises': blocks}
+           'from': first.isoformat(), 'to': last.isoformat(), 'exercises': blocks,
+           'units': dict(top='lb x reps', e1rm='lb', slowed='%'),
+           'slowed_count_order': list(HIST.SLOWED_COUNT_ORDER)}
     if not by and b != 'session':
         out['why_this_grouping'] = ('the finest grouping that keeps the answer short (about %d tokens); ask with by '
                                     'and one exercise for more detail' % HISTORY_BUDGET)
@@ -2459,6 +2560,7 @@ def t_get_history(a):
     unnamed = sum(1 for d in days.days if first <= d <= last for s in days.by_day[d] if not s['key'])
     if unnamed and ex is None:
         out['no_exercise_name'] = '%d sets have no exercise name: they count in consistency only.' % unnamed
+    out.update(warning)
     return out, sum(len(b_['rows']) for b_ in blocks)
 
 
@@ -2653,7 +2755,8 @@ def shared_minute():
         fcntl.flock(fd, fcntl.LOCK_EX)
         p = os.path.join(DIR, 'minute.json')
         try:
-            c = json.load(open(p))
+            with open(p) as f:
+                c = json.load(f)
         except (OSError, ValueError):
             c = {}
         m = int(time.time() // 60)

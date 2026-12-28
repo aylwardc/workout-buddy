@@ -167,7 +167,13 @@ def store(n, data, lift_dir=None, before_publish=None):
             if before_publish:
                 before_publish(name + suffix)
             return name + suffix, True
-        if only_answer_differs(old, data):   # (phase B) the same recording with a newer answer: it replaces the copy
+        if only_answer_differs(old, data):
+            # A delayed route may still hold the pre-answer file. Never sign a
+            # receipt for bytes we declined to store, or create a second set.
+            prior, incoming = answer(old, h), answer(data, h)
+            if prior['reps'] is not None and (incoming['reps'] is None or not prior['at']
+                                             or incoming['at'] <= prior['at']):
+                raise ValueError('older or unordered answer, saved recording unchanged')
             tmp = path + '.tmp'
             prev = os.umask(0o077)
             try:

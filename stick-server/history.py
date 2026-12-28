@@ -76,7 +76,7 @@ def utc_offset(t=None):
 def _rep_no(r):
     try:
         return int(float(str(r.get('Rep', '')).strip()))
-    except ValueError:
+    except (ValueError, OverflowError):
         return 0
 
 
@@ -220,13 +220,28 @@ def _label_of(row):
                 weight=TD._f(row.get('Weight (lb)')), reps=None, item=None, plan_id=None)
 
 
-def variations(row):
+def recording_snapshot(row, cache):
+    """Reuse one day file per request. None preserves legacy and corrected-date lookup paths."""
+    rec = str(row.get('Recording') or '')
+    d = set_day(row)
+    if not d or not sheet.REC_RE.fullmatch(rec) or TD._rec_day(rec) != d.isoformat():
+        return None
+    if d not in cache:
+        cache[d] = TD._day(d.isoformat()).get('sets') or {}
+    if rec not in cache[d] and row.get('Date') != d.isoformat():
+        return None
+    return cache[d].get(rec) or {}
+
+
+def variations(row, kept=None):
     """Set facts for an individual coach read, independent of the current plan."""
     rec = str(row.get('Recording') or '')
     d = set_day(row)
     if not d or not sheet.REC_RE.fullmatch(rec):
         return {}
-    return TD.variations(rec, row.get('Exercise'), (TD._day(d.isoformat()).get('sets') or {}).get(rec) or {})
+    if kept is None:
+        kept = (TD._day(d.isoformat()).get('sets') or {}).get(rec) or {}
+    return TD.variations(rec, row.get('Exercise'), kept)
 
 
 class Days:
@@ -236,6 +251,7 @@ class Days:
     def __init__(self, sets_rows, now=None):
         self.today = now or sheet.today_here()
         labels = sheet.load_labels()
+        self.answers = {}
         self.rows = {}
         self.by_day = {}
         self._snapshots = {}
@@ -250,7 +266,12 @@ class Days:
                 self._snapshots[d] = TD._day(d.isoformat())
             kept = (self._snapshots[d].get('sets') or {}).get(rec) or {}
             lb = kept.get('plan_label') or TD.file_label(rec) or _label_of(row)
-            s = TD.row_set(rec, row, lb=lb, lab=labels.get(rec), kept=kept)
+            lab = labels.get(rec)
+            if lab and lab.get('exercise') and sheet.ex_key(lab['exercise']) != sheet.ex_key(row.get('Exercise')):
+                lab = None  # A renamed set must not inherit an answer for another exercise.
+            if lab:
+                self.answers[rec] = lab
+            s = TD.row_set(rec, row, lb=lb, lab=lab, kept=kept)
             s['day'] = d
             s['key'] = sheet.ex_key(s['exercise']) or ''
             self.rows[rec] = row
@@ -366,6 +387,9 @@ def _speed_key(s, varied):
     return on, machine, actual
 
 
+SLOWED_COUNT_ORDER = ('said', 'net', 'plan', 'unknown')
+
+
 def _speed_summary(out, samples, varied):
     """Give the whole slowed column one meaning, even if the setup changed between periods."""
     groups = {}
@@ -375,7 +399,7 @@ def _speed_summary(out, samples, varied):
         if key is None:
             skipped += 1
             continue
-        groups.setdefault(key, {}).setdefault(period_label, []).append(s['slowed'])
+        groups.setdefault(key, {}).setdefault(period_label, []).append(s)
 
     def describe(key):
         on, machine, actual = key
@@ -387,20 +411,30 @@ def _speed_summary(out, samples, varied):
         return setup
 
     def mean(values):
-        return round(sum(values) / len(values))
+        return round(sum(s['slowed'] for s in values) / len(values))
+
+    def counts(values):
+        # Keep the existing rows intact. Each vector counts only contributors to its own mean.
+        tally = dict.fromkeys(SLOWED_COUNT_ORDER, 0)
+        for s in values:
+            source = s.get('speed_source', s.get('source'))
+            tally[source if source in tally else 'unknown'] += 1
+        return list(tally.values())
 
     details = {}
     notes = []
     if len(groups) == 1:
         key, values = next(iter(groups.items()))
         details['slowed_for'] = describe(key)
+        details['slowed_counts'] = [counts(values.get(p, ())) for p in sorted(out)]
         for label, readings in values.items():
             out[label]['slowed'] = mean(readings)
     elif groups:
         # Bound the extra output even for a long history or a different machine name every day.
         if len(groups) <= 4 and sum(map(len, groups.values())) <= 48:
             details['slowed_groups'] = [
-                dict(describe(key), rows=[[p, len(v), mean(v)] for p, v in sorted(values.items())])
+                dict(describe(key), rows=[[p, len(v), mean(v)] for p, v in sorted(values.items())],
+                     slowed_counts=[counts(values[p]) for p in sorted(values)])
                 for key, values in groups.items()]
             notes.append('Compare only within each slowed_groups entry [period, sets used, slowed].')
         else:
@@ -421,6 +455,7 @@ def figures(days, k, periods, speeds_from=None, speed_details=None):
     speed_details to receive the comparison groups and any exclusions."""
     out = {}
     samples = []
+    withheld = {}
     varied = False
     for d, lab in periods.items():
         est = days.day(d)
@@ -441,8 +476,12 @@ def figures(days, k, periods, speeds_from=None, speed_details=None):
                 if f['top'] is None or t > f['top']:
                     f['top'] = t
                     f['top_rec'] = s['rec']
-            if s['slowed'] is not None and (not speeds_from or d.isoformat() >= speeds_from):
-                samples.append((lab, s))
+            if not speeds_from or d.isoformat() >= speeds_from:
+                if s.get('speed_withheld'):
+                    reason = s['speed_withheld']
+                    withheld[reason] = withheld.get(reason, 0) + 1
+                elif s['slowed'] is not None:
+                    samples.append((lab, s))
         ep = est['epley'].get(k) or {}
         if ep.get('floor') is not None and (f['e1rm'] is None or ep['floor'] > f['e1rm']):
             f['e1rm'] = ep['floor']
@@ -450,6 +489,8 @@ def figures(days, k, periods, speeds_from=None, speed_details=None):
     details = _speed_summary(out, samples, varied)
     if speed_details is not None:
         speed_details.update(details)
+        if withheld:
+            speed_details['slowed_withheld'] = withheld
     for f in out.values():
         f['top'] = '%sx%d' % (_w(f['top'][0]), f['top'][1]) if f['top'] else None
     return out

@@ -75,9 +75,8 @@ GENERAL = dict(
     empty_plan='An empty plan for a date means nothing is planned that day.',
     rule_agreed=('How to train is {whose} to decide: a rule is written when {who} and the coach have agreed it, never '
                  'one of the coach\'s own alone.'),
-    mark_use=('It is a threshold the set is measured against. People use it in two ways: as a signal to end the set '
-              'when it is reached, or as a measure read afterwards, with the planned reps finished. Which way is '
-              '{whose} own choice and belongs in "About me". The mark describes a speed difference within a set.'),
+    mark_use=('A configured percentage relative to the fastest full rep in the completed set. '
+              'The log records the first rep strictly beyond the mark.'),
     rep_detail=('The columns from Eccentric (s) through Forward-back (cm) and from Eccentric speed (m/s) through '
                 'Eccentric speed note come from the set\'s replay, usually within a minute or two of the set arriving.'),
     rep_caution=('A BLANK number means NOT KNOWN, never zero. Eccentric start, travel, peak location and travel '
@@ -93,7 +92,7 @@ PROFILE_ORDER = ['About me', 'Goals', 'Program notes']
 PROFILE_KEYS = {'About me': 'about_me', 'Goals': 'goals', 'Program notes': 'program_notes'}
 PROFILE_SECTIONS = {
     'About me': ('what almost never changes: injuries and limits, equipment, and how {who} wants to be coached (for '
-                 'example whether the slowdown mark is a signal to stop or a measure read afterwards)'),
+                 'example how much detail to include after a set)'),
     'Goals': ('what {who} wants from training and by when (for example strength, muscle size, endurance, a sport, an '
               'event date), and which lifts matter most. Only {who} states a goal: a coach may ask and may write down '
               'what {who} said, and never changes a goal to fit a program'),
@@ -192,16 +191,23 @@ SETUP_ASK = ('Check get_exercises first. Ask only for missing facts, one at a ti
              'Leave direction blank for horizontal, rotating or unclear movement. The stick and the weight can '
              'move in different directions.')
 COACH_EVIDENCE = (
-    'Check sync.latest_visible against the intended recording across all exercises. A receipt only confirms '
-    'storage. An upload may still be missing even with zero pending. For live advice check get_sets, '
-    'then setup_status, then get_sets again. Resolve any change, warning or missing set before comparing. '
-    'Never infer actual rest from recording gaps. If rest matters, ask. '
-    'Read Coach evidence in get_sets or latest_evidence in start_chat. Keep stated counts, predictions and '
-    'plan assumptions distinct. Withheld means ignore raw speeds and marks in advice, including history. '
-    'Descriptive only means the log reports these values, with working rep timing unverified. '
-    'Separate the reported first crossing from final loss even when the last rep recovered. '
-    'Respect rounding cautions. Compare only like work sets with matching count, load, variation, machine, '
-    'placement and effort direction. Treat matching plans as assumptions. No automatic load changes. ')
+    'sync.latest_visible identifies the latest visible recording across exercises. A receipt confirms '
+    'storage only. recording_conflicts counts repeated IDs omitted from summaries. '
+    'Even zero pending can miss an upload. get_sets, setup_status, then get_sets again '
+    'can expose changes between reads. Recording gaps are elapsed time, not verified rest. '
+    'Coach evidence in get_sets, latest_evidence in start_chat and coach_evidence in get_reps show '
+    'the count source, measurement availability and data quality. Plan counts are assumptions. '
+    'Withheld means the summary lacks a reliable speed measurement. Descriptive only means reported '
+    'speeds with unverified working rep boundaries. displayed_speed_m_s uses rounded rep means. '
+    'fastest_reps lists all ties at displayed precision, numbered from one. The mark is a configured '
+    'percentage relative to the fastest full rep across the set, which may occur later. '
+    'reported_first_crossing_rep and final_loss_pct are separate log fields. A missing crossing index '
+    'means none is available. get_history.slowed_withheld counts omitted working readings by reason '
+    'on each exercise. Legacy column direction in phase_context does not establish placement or effort. '
+    'On paired accounts, disputes between local and sheet counts exclude those sets from top sets and e1RM. '
+    'If rep rows name another exercise, paired get_reps preserves each row’s exercise. '
+    'Raw get_sets and get_reps rows may retain readings excluded from '
+    'summaries. No automatic load changes. ')
 MOVEMENT_ASK = ('Check movement_defaults in start_chat or get_exercises for the exact exercise and variation. '
                 'Reuse confirmed answers and what the user already said. Ask only about missing details that '
                 'change how to interpret a rep. If unclear, offer one short description for confirmation. '
@@ -354,7 +360,7 @@ COLUMNS = {
                        use=('It is a page on {whose} home server that opens only on {whose} own phone and computers '
                             '(the home network and a private network); it is NOT public and it will NOT open for '
                             '{you}, so do not try to fetch it: give it to {who} as a link. Offer it when {who} asks how '
-                            'a set looked, or when a set had uneven reps, a slow last rep or a tilt worth seeing. A set '
+                            'a set looked. A set '
                             'with no Replay has no page yet (it is made within a minute of the set arriving): never '
                             'make up an address.'),
                        by=SERVER + ' (a cell someone typed something else into is kept)'),
@@ -399,12 +405,10 @@ COLUMNS = {
                                                   '(at the top on a barbell)'),
                                            use='Blank when it runs into the end of the set or across a break.',
                                            by=SERVER),
-        'Slowest point (% up)': dict(unit='%', means=('where the concentric slowed down and then sped up again (a '
-                                                      '"sticking point"), as % of the way from the bottom to the top of '
-                                                      'that rep; blank when the concentric only sped up and then slowed '
-                                                      'for the top, which is normal'),
-                                     use=('It is worth mentioning when it sits at about the same height rep after rep, '
-                                          'or appears as the set gets harder.'), by=SERVER),
+        'Slowest point (% up)': dict(unit='%', means=('the height where upward speed reached a local minimum '
+                                                      'before increasing again, as a percentage of the distance '
+                                                      'from bottom to top of the rep'),
+                                     use='Blank when no such point was measured.', by=SERVER),
         'Slowest speed (m/s)': dict(unit='m/s', means='the bar speed at that slowest point (blank when there is none)',
                                     by=SERVER),
         'Tilt change (deg)': dict(unit='deg', means=('how much the bar\'s angle to level changed within the rep (one '
@@ -647,7 +651,7 @@ FIELDS = {
                'rep row says "speed doubtful"); "-" is a full rep whose speed is not known; partial reps are left out. '
                'For a set done one side at a time, side 1\'s reps, then " | ", then side 2\'s. Blank when the set has no '
                'rep rows'),
-        use=('Read it with "Slowed (%)": where in the set the speed fell, and whether it fell steadily or at the end. '
+        use=('The series follows rep order. The final loss uses the fastest full rep as its reference. '
              'Compare reps only within one side.')),
 
     'Rep order': dict(
@@ -697,7 +701,9 @@ HISTORY = dict(
     slowed=('slowed is the mean "Slowed (%)" of comparable working sets in each period. slowed_for identifies the '
             'setup used throughout. With several groups the column stays blank. Compare only within a single '
             'slowed_groups entry, whose rows give period, sets used and mean slowed. slowed_note explains omissions. '
-            'A planned variation alone never establishes how the set was done.'),
+            'slowed_counts aligns with the rows of its exercise or group. Each vector counts only the sets used '
+            'for that mean, in slowed_count_order (user-stated, neural where supported, planned, unknown). Zero contributors '
+            'means no reading. A planned variation alone never establishes how the set was done.'),
     speeds_from=('Speed figures (slowed) leave out sets recorded before the date speeds count from, a setting on '
                  '{whose} home server (early recordings may have been made with the stick badly mounted); weights, '
                  'reps and e1RM of those days still count.'),

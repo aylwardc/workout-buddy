@@ -55,9 +55,29 @@ def _write(name, item):
     os.replace(f.name, _path(name))
 
 
+def _check_blocks(data, h):
+    """A storage receipt covers a complete file. Historical readers tolerate partial blocks."""
+    version = h['version']
+    if version not in (3, 4, 5):
+        return
+    end = liftfiles.result_offset(h) + liftfiles.RESULT.size
+    if liftfiles.result(data, h) is None:
+        raise ValueError('missing or incomplete recording result')
+    # Without a plan the firmware ends the file immediately after the result.
+    if version == 3 or len(data) == end:
+        return
+    if liftfiles.label(data, h) is None:
+        raise ValueError('incomplete recording label')
+    if version == 5:
+        answer = liftfiles.answer(data, h)
+        if answer is None or (answer['reps'] is not None and answer['reps'] > 99):
+            raise ValueError('invalid or incomplete recording answer')
+
+
 def accept(n, data, lift_dir=None):
     """Write intent before publishing the binary, including resends with changed answers."""
     h = liftfiles.header(data)
+    _check_blocks(data, h)
     if liftfiles.is_test(h):
         with locked():
             return liftfiles.store(n, data, lift_dir)
